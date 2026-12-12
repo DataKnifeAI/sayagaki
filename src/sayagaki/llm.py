@@ -1,0 +1,97 @@
+"""OpenAI-compatible client used for OpenRouter now and Billet later."""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from typing import Any, Protocol
+
+import httpx
+
+from sayagaki.config import Settings
+from sayagaki.models import ModelCall
+
+
+class ChatClient(Protocol):
+    def complete(
+        self, *, role: str, model: str, system: str, user: str
+    ) -> tuple[dict[str, Any], ModelCall]:
+        """Return parsed JSON and call metadata."""
+
+
+def extract_json(text: str) -> dict[str, Any]:
+    raw = text.strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*", "", raw)
+        raw = re.sub(r"\s*```$", "", raw)
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", raw, flags=re.S)
+        if not match:
+            raise
+        data = json.loads(match.group(0))
+    if not isinstance(data, dict):
+        raise ValueError("model response was not a JSON object")
+    return data
+
+
+class HttpChatClient:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+
+    def complete(
+        self, *, role: str, model: str, system: str, user: str
+    ) -> tuple[dict[str, Any], ModelCall]:
+        started = time.perf_counter()
+        payload: dict[str, Any] = {
+            "model": model,
+            "temperature": 0.1,
+            "max_tokens": 1800,
+            "response_format": {"type": "json_object"},
+            "reasoning_effort": self.settings.effort,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        }
+        headers = {
+            "Authorization": f"Bearer {self.settings.api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://github.com/DataKnifeAI/sayagaki",
+            "X-Title": "Sayagaki",
+        }
+        url = self.settings.base_url.rstrip("/") + "/chat/completions"
+        try:
+            response = self._post(url, headers, payload)
+            if response.status_code >= 400:
+                payload.pop("reasoning_effort", None)
+                payload.pop("response_format", None)
+                response = self._post(url, headers, payload)
+            response.raise_for_status()
+            body = response.json()
+            content = body["choices"][0]["message"]["content"] or "{}"
+            usage = body.get("usage") or {}
+            call = ModelCall(
+                role=role,
+                model=model,
+                ok=True,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                completion_tokens=int(usage.get("completion_tokens") or 0),
+            )
+            return extract_json(content), call
+        except Exception as exc:  # noqa: BLE001 - surface provider failures to the appraisal
+            call = ModelCall(
+                role=role,
+                model=model,
+                ok=False,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                error=str(exc)[:300],
+            )
+            return {}, call
+
+    def _post(self, url: str, headers: dict[str, str], payload: dict[str, Any]) -> httpx.Response:
+        with httpx.Client(timeout=self.settings.timeout_s) as client:
+            return client.post(url, headers=headers, json=payload)

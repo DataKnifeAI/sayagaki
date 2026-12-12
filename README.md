@@ -1,0 +1,87 @@
+# Sayagaki
+
+**Sayagaki — the written appraisal.**
+
+A review engine for the [DataKnifeAI](https://github.com/DataKnifeAI) fleet. It reads a diff, runs the Tang gate, and returns structured findings. The first inference path is OpenRouter with open-weight models. The same roles later point at Billet or any OpenAI-compatible vLLM host.
+
+| Sibling | Role vs Sayagaki |
+|---------|------------------|
+| [tang](https://github.com/DataKnifeAI/tang) | Verify gate before model calls |
+| [inferge](https://github.com/DataKnifeAI/inferge) | RSI board; Review cards can call this engine |
+| [billet](https://github.com/DataKnifeAI/billet) | Local vLLM later (`OPENAI_BASE_URL`) |
+| [hamon](https://github.com/DataKnifeAI/hamon) | Observe review latency |
+| [pulseblade](https://github.com/DataKnifeAI/pulseblade) | GPU and worker health once local hosting starts |
+
+## What it does
+
+1. Collect the diff against the base branch, including the working tree.
+2. On a later pass, review only new hunks plus files that still have open findings.
+3. Run secret scan, and `make verify` when asked or when the repo already has that gate.
+4. Send the same hunks to two open-weight scouts in parallel.
+5. Call the adjudicator only when the scouts split or a finding is major.
+6. Keep settled fingerprints closed unless that file changed again.
+7. Request changes only for confirmed defects. Style notes stay notes.
+8. Stop after two rounds unless `--again` is passed.
+
+## Quick start
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+make install
+cp .env.example .env
+# set OPENROUTER_API_KEY
+sayagaki review
+sayagaki review --json
+sayagaki review --verify
+```
+
+Without a key, `sayagaki review --gates-only` still runs the local gates.
+
+## Models
+
+| Role | Default | When it runs |
+|------|---------|--------------|
+| Scout A | `z-ai/glm-5.3-flash` | Every model review |
+| Scout B | `qwen/qwen3.8-27b` | Every model review, in parallel |
+| Adjudicator | `z-ai/glm-5.3` | Scout disagreement or a major finding |
+
+Override the ids in `sayagaki.toml` or the environment. Point `OPENAI_BASE_URL` at Billet when the GPU host is ready. Local model names replace the OpenRouter ids in the same three roles.
+
+Effort stays `low` unless a role overrides it. GLM defaults to maximum effort, so the client always sends an explicit value.
+
+## Commands
+
+| Command | Result |
+|---------|--------|
+| `sayagaki review` | Review the current diff and print the appraisal |
+| `sayagaki review --json` | Same review as JSON |
+| `sayagaki review --gates-only` | Secrets and verify, no model calls |
+| `sayagaki review --verify` | Run `make verify` before the models |
+| `sayagaki review --again` | Allow a round after the two-round stop |
+| `sayagaki status` | Show stored rounds and open fingerprints |
+
+Exit codes: `0` clean or notes only, `2` blocking findings, `3` round limit or bad config, `4` model failure.
+
+## Configure
+
+| Variable | Purpose |
+|----------|---------|
+| `OPENROUTER_API_KEY` / `OPENAI_API_KEY` | API key. OpenRouter is preferred |
+| `OPENAI_BASE_URL` | Default `https://openrouter.ai/api/v1` |
+| `SAYAGAKI_SCOUT_A` | First scout model id |
+| `SAYAGAKI_SCOUT_B` | Second scout model id |
+| `SAYAGAKI_ADJUDICATOR` | Adjudicator model id |
+| `SAYAGAKI_EFFORT` | Reasoning effort, default `low` |
+
+`sayagaki.toml` in the reviewed repo can set the same model roles.
+
+## Develop
+
+```bash
+make verify
+```
+
+## License
+
+Apache License 2.0 · DataKnifeAI

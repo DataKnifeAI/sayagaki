@@ -1,0 +1,9 @@
+# AGENTS
+
+Sayagaki reviews diffs. Keep changes verify-first.
+
+- Run `make verify` before calling a change done.
+- Model calls go through the OpenAI-compatible client. Do not hard-code a closed model as the default.
+- Default roles stay open weight: `z-ai/glm-5.3-flash`, `qwen/qwen3.8-27b`, `z-ai/glm-5.3`.
+- Blocking findings are defects. Style notes stay notes.
+- Do not commit `.env`, API keys, or `.sayagaki/` review state.

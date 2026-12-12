@@ -1,0 +1,112 @@
+"""Command line for Sayagaki."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from sayagaki.config import load_settings
+from sayagaki.diff import GitError, collect_diff, find_repo
+from sayagaki.gates import has_verify_target
+from sayagaki.llm import HttpChatClient
+from sayagaki.report import render_json, render_markdown
+from sayagaki.review import RoundLimit, run_review
+from sayagaki.store import load_state
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="sayagaki", description="The written appraisal.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    review = sub.add_parser("review", help="Review the current diff")
+    review.add_argument("--base", help="Base branch or ref")
+    review.add_argument("--json", action="store_true", help="Print JSON")
+    review.add_argument("--verify", action="store_true", help="Run make verify first")
+    review.add_argument("--gates-only", action="store_true", help="Skip model calls")
+    review.add_argument("--again", action="store_true", help="Allow a round past the limit")
+    review.add_argument("--full", action="store_true", help="Ignore the incremental checkpoint")
+    review.add_argument("--repo", default=".", help="Repository path")
+
+    status = sub.add_parser("status", help="Show stored review rounds")
+    status.add_argument("--repo", default=".", help="Repository path")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        repo = find_repo(Path(args.repo).resolve())
+    except GitError as exc:
+        print(f"sayagaki: {exc}", file=sys.stderr)
+        return 3
+
+    settings = load_settings(repo)
+    if args.command == "status":
+        state = load_state(settings.state_path)
+        reviews = state.get("reviews") or {}
+        if not reviews:
+            print("No appraisals stored yet.")
+            return 0
+        for key, item in reviews.items():
+            findings = item.get("findings") or []
+            head = str(item.get("last_head") or "")[:12]
+            print(f"{key}: rounds={item.get('rounds', 0)} open={len(findings)} head={head}")
+        return 0
+
+    # A normal review uses the repo verify gate when one exists.
+    # --gates-only runs that gate only when --verify is also passed.
+    verify = bool(args.verify or (has_verify_target(repo) and not args.gates_only))
+    previous_head = None
+    if not args.full:
+        state = load_state(settings.state_path)
+        # The key needs the branch and base, which collect_diff also resolves.
+        # A first pass without since still gives those values.
+        preview = collect_diff(repo, base=args.base, max_chars=settings.max_diff_chars)
+        key = f"{preview.branch}|{preview.base_ref}"
+        previous = (state.get("reviews") or {}).get(key) or {}
+        previous_head = previous.get("last_head")
+    try:
+        diff = collect_diff(
+            repo,
+            base=args.base,
+            since=None if args.full else previous_head,
+            max_chars=settings.max_diff_chars,
+        )
+    except GitError as exc:
+        print(f"sayagaki: {exc}", file=sys.stderr)
+        return 3
+
+    client = None
+    if not args.gates_only:
+        if not settings.api_key:
+            print(
+                "sayagaki: no OPENROUTER_API_KEY or OPENAI_API_KEY. Use --gates-only or set a key.",
+                file=sys.stderr,
+            )
+            return 3
+        client = HttpChatClient(settings)
+
+    try:
+        appraisal = run_review(
+            settings,
+            diff,
+            client,
+            verify=verify,
+            gates_only=args.gates_only,
+            again=args.again,
+        )
+    except RoundLimit as exc:
+        print(f"sayagaki: {exc}", file=sys.stderr)
+        return 3
+    except RuntimeError as exc:
+        print(f"sayagaki: {exc}", file=sys.stderr)
+        return 4
+
+    text = render_json(appraisal) if args.json else render_markdown(appraisal)
+    sys.stdout.write(text)
+    return 2 if appraisal.verdict == "request_changes" else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

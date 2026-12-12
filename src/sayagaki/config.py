@@ -1,0 +1,85 @@
+"""Runtime settings for the review engine."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
+DEFAULT_SCOUT_A = "z-ai/glm-5.3-flash"
+DEFAULT_SCOUT_B = "qwen/qwen3.8-27b"
+DEFAULT_ADJUDICATOR = "z-ai/glm-5.3"
+DEFAULT_EFFORT = "low"
+
+
+@dataclass(frozen=True)
+class Settings:
+    api_key: str
+    base_url: str
+    scout_a: str
+    scout_b: str
+    adjudicator: str
+    effort: str
+    timeout_s: float
+    max_diff_chars: int
+    max_rounds: int
+    repo: Path
+
+    @property
+    def state_path(self) -> Path:
+        return self.repo / ".sayagaki" / "state.json"
+
+
+def _toml(repo: Path) -> dict:
+    path = repo / "sayagaki.toml"
+    if not path.is_file():
+        return {}
+    with path.open("rb") as handle:
+        data = tomllib.load(handle)
+    return data if isinstance(data, dict) else {}
+
+
+def load_settings(repo: Path) -> Settings:
+    load_dotenv(repo / ".env")
+    load_dotenv()
+    file_cfg = _toml(repo)
+    models = file_cfg.get("models") if isinstance(file_cfg.get("models"), dict) else {}
+    review = file_cfg.get("review") if isinstance(file_cfg.get("review"), dict) else {}
+
+    def pick(env_name: str, file_key: str, default: str) -> str:
+        env_val = os.environ.get(env_name, "").strip()
+        if env_val:
+            return env_val
+        file_val = str(models.get(file_key) or review.get(file_key) or "").strip()
+        return file_val or default
+
+    api_key = (
+        os.environ.get("OPENROUTER_API_KEY", "").strip()
+        or os.environ.get("OPENAI_API_KEY", "").strip()
+    )
+    timeout_raw = os.environ.get("SAYAGAKI_TIMEOUT", "").strip() or str(
+        review.get("timeout_s") or "60"
+    )
+    max_chars_raw = (
+        os.environ.get("SAYAGAKI_MAX_DIFF_CHARS", "").strip()
+        or str(review.get("max_diff_chars") or "48000")
+    )
+    max_rounds_raw = os.environ.get("SAYAGAKI_MAX_ROUNDS", "").strip() or str(
+        review.get("max_rounds") or "2"
+    )
+    return Settings(
+        api_key=api_key,
+        base_url=os.environ.get("OPENAI_BASE_URL", DEFAULT_BASE_URL).strip() or DEFAULT_BASE_URL,
+        scout_a=pick("SAYAGAKI_SCOUT_A", "scout_a", DEFAULT_SCOUT_A),
+        scout_b=pick("SAYAGAKI_SCOUT_B", "scout_b", DEFAULT_SCOUT_B),
+        adjudicator=pick("SAYAGAKI_ADJUDICATOR", "adjudicator", DEFAULT_ADJUDICATOR),
+        effort=pick("SAYAGAKI_EFFORT", "effort", DEFAULT_EFFORT),
+        timeout_s=float(timeout_raw),
+        max_diff_chars=int(max_chars_raw),
+        max_rounds=int(max_rounds_raw),
+        repo=repo,
+    )

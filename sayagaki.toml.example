@@ -1,0 +1,13 @@
+# Copy to sayagaki.toml in a reviewed repo to override model roles.
+# Local hosting later uses the same keys with Billet model names.
+
+[models]
+scout_a = "z-ai/glm-5.3-flash"
+scout_b = "qwen/qwen3.8-27b"
+adjudicator = "z-ai/glm-5.3"
+effort = "low"
+
+[review]
+timeout_s = 60
+max_diff_chars = 48000
+max_rounds = 2

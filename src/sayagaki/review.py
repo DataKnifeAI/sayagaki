@@ -1,0 +1,277 @@
+"""Run one appraisal."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+
+from sayagaki.config import Settings
+from sayagaki.diff import ReviewDiff
+from sayagaki.fingerprint import normalize_title, stamp
+from sayagaki.gates import run_verify, scan_secrets
+from sayagaki.llm import ChatClient
+from sayagaki.models import BLOCKING, Appraisal, Finding, ModelCall
+from sayagaki.prompts import ADJUDICATOR_SYSTEM, SCOUT_SYSTEM, adjudicator_user, scout_user
+from sayagaki.store import load_state, prior_review, remember, review_key, save_state
+
+
+class RoundLimit(RuntimeError):
+    """Raised when the branch already used its review rounds."""
+
+
+def _findings_from_payload(payload: dict, source: str) -> list[Finding]:
+    items = payload.get("findings") if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        return []
+    out: list[Finding] = []
+    for item in items[:8]:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        path = str(item.get("path") or "").strip()
+        if not title or not path:
+            continue
+        severity = str(item.get("severity") or "minor").strip().lower()
+        if severity not in {"critical", "major", "minor", "info"}:
+            severity = "minor"
+        try:
+            line = int(item.get("line") or 1)
+        except (TypeError, ValueError):
+            line = 1
+        out.append(
+            Finding(
+                path=path,
+                line=max(line, 1),
+                severity=severity,
+                category=str(item.get("category") or "correctness").strip() or "correctness",
+                title=title,
+                detail=str(item.get("detail") or "").strip(),
+                evidence=str(item.get("evidence") or "").strip()[:240],
+                source=source,
+            )
+        )
+    return stamp(out)
+
+
+def _same_issue(left: Finding, right: Finding) -> bool:
+    if left.path != right.path or left.category != right.category:
+        return False
+    if left.fingerprint and left.fingerprint == right.fingerprint:
+        return True
+    return normalize_title(left.title) == normalize_title(right.title)
+
+
+def merge_scouts(
+    scout_a: list[Finding], scout_b: list[Finding]
+) -> tuple[list[Finding], list[Finding]]:
+    confirmed: list[Finding] = []
+    disputed: list[Finding] = []
+    used_b: set[int] = set()
+    for left in scout_a:
+        match_idx = next(
+            (
+                idx
+                for idx, right in enumerate(scout_b)
+                if idx not in used_b and _same_issue(left, right)
+            ),
+            None,
+        )
+        if match_idx is None:
+            disputed.append(left)
+            continue
+        used_b.add(match_idx)
+        right = scout_b[match_idx]
+        chosen = left if _rank(left.severity) >= _rank(right.severity) else right
+        chosen.confirmed = True
+        chosen.source = "consensus"
+        confirmed.append(chosen)
+    for idx, right in enumerate(scout_b):
+        if idx not in used_b:
+            disputed.append(right)
+    return stamp(confirmed), stamp(disputed)
+
+
+def _rank(severity: str) -> int:
+    return {"info": 0, "minor": 1, "major": 2, "critical": 3}.get(severity, 1)
+
+
+def apply_adjudication(disputed: list[Finding], payload: dict) -> list[Finding]:
+    decisions = payload.get("findings") if isinstance(payload, dict) else None
+    if not isinstance(decisions, list):
+        return []
+    by_fp = {item.fingerprint: item for item in disputed}
+    kept: list[Finding] = []
+    for decision in decisions:
+        if not isinstance(decision, dict) or not decision.get("keep"):
+            continue
+        fingerprint = str(decision.get("fingerprint") or "")
+        finding = by_fp.get(fingerprint)
+        if finding is None:
+            continue
+        severity = str(decision.get("severity") or finding.severity).lower()
+        if severity in {"critical", "major", "minor", "info"}:
+            finding.severity = severity
+        detail = str(decision.get("detail") or "").strip()
+        if detail:
+            finding.detail = detail
+        finding.confirmed = True
+        finding.source = "adjudicator"
+        kept.append(finding)
+    return stamp(kept)
+
+
+def _drop_closed(
+    findings: list[Finding], closed: set[str], changed_paths: set[str]
+) -> list[Finding]:
+    kept: list[Finding] = []
+    for item in findings:
+        if item.fingerprint in closed and item.path not in changed_paths:
+            continue
+        kept.append(item)
+    return kept
+
+
+def run_review(
+    settings: Settings,
+    diff: ReviewDiff,
+    client: ChatClient | None,
+    *,
+    verify: bool,
+    gates_only: bool,
+    again: bool,
+) -> Appraisal:
+    state = load_state(settings.state_path)
+    key = review_key(diff.branch, diff.base_ref)
+    previous = prior_review(state, key)
+    rounds_done = int(previous.get("rounds") or 0)
+    if not gates_only and rounds_done >= settings.max_rounds and not again:
+        raise RoundLimit(
+            f"This branch already has {rounds_done} review rounds. Pass --again to run another."
+        )
+
+    notes: list[str] = []
+    findings = scan_secrets(diff)
+    if verify:
+        verify_finding = run_verify(settings.repo)
+        if verify_finding is not None:
+            findings.append(verify_finding)
+            if verify_finding.blocking:
+                notes.append("Verify failed, so the model review was skipped.")
+                gates_only = True
+
+    calls: list[ModelCall] = []
+    if not gates_only:
+        if client is None:
+            raise RuntimeError("No model client is configured.")
+        if not diff.text.strip():
+            notes.append("The diff is empty.")
+        else:
+            open_findings = previous.get("findings") or []
+            user = scout_user(diff.text, incremental=diff.incremental, open_findings=open_findings)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                future_a = pool.submit(
+                    client.complete,
+                    role="scout_a",
+                    model=settings.scout_a,
+                    system=SCOUT_SYSTEM,
+                    user=user,
+                )
+                future_b = pool.submit(
+                    client.complete,
+                    role="scout_b",
+                    model=settings.scout_b,
+                    system=SCOUT_SYSTEM,
+                    user=user,
+                )
+                payload_a, call_a = future_a.result()
+                payload_b, call_b = future_b.result()
+            calls.extend([call_a, call_b])
+            if not call_a.ok and not call_b.ok:
+                raise RuntimeError(call_a.error or call_b.error or "both scouts failed")
+            scout_a = _findings_from_payload(payload_a, "scout_a") if call_a.ok else []
+            scout_b = _findings_from_payload(payload_b, "scout_b") if call_b.ok else []
+            if not call_a.ok:
+                notes.append(f"Scout A failed: {call_a.error}")
+            if not call_b.ok:
+                notes.append(f"Scout B failed: {call_b.error}")
+            confirmed, disputed = merge_scouts(scout_a, scout_b)
+            needs_judge = [item for item in disputed if item.severity in BLOCKING] or [
+                item for item in confirmed if item.severity in BLOCKING
+            ]
+            judged: list[Finding] = []
+            if disputed or needs_judge:
+                judge_payload, judge_call = client.complete(
+                    role="adjudicator",
+                    model=settings.adjudicator,
+                    system=ADJUDICATOR_SYSTEM,
+                    user=adjudicator_user(
+                        diff.text,
+                        [
+                            item.to_dict()
+                            for item in disputed + confirmed
+                            if item.severity in BLOCKING or item in disputed
+                        ],
+                    ),
+                )
+                calls.append(judge_call)
+                if judge_call.ok:
+                    judged = apply_adjudication(disputed, judge_payload)
+                    # A confirmed major finding stays unless the adjudicator explicitly drops it.
+                    dropped = {
+                        str(item.get("fingerprint"))
+                        for item in (judge_payload.get("findings") or [])
+                        if isinstance(item, dict) and item.get("keep") is False
+                    }
+                    confirmed = [item for item in confirmed if item.fingerprint not in dropped]
+                else:
+                    notes.append(f"Adjudicator failed: {judge_call.error}")
+                    notes.append("Disputed findings were kept as notes.")
+                    for item in disputed:
+                        item.severity = "minor" if item.severity in BLOCKING else item.severity
+                        item.blocking = False
+                        judged.append(item)
+            findings.extend(confirmed)
+            findings.extend(judged)
+            # Non-blocking disputed findings that the adjudicator never saw stay notes.
+            seen = {item.fingerprint for item in findings}
+            for item in disputed:
+                if item.fingerprint not in seen and item.severity not in BLOCKING:
+                    item.blocking = False
+                    findings.append(item)
+
+    closed = set(previous.get("closed") or [])
+    findings = stamp(_drop_closed(findings, closed, diff.paths))
+    blocking = [item for item in findings if item.blocking]
+    verdict = "request_changes" if blocking else "comment"
+    if not findings:
+        summary = "No defects found in this appraisal."
+    elif blocking:
+        summary = f"{len(blocking)} blocking finding(s) need a fix before merge."
+    else:
+        summary = f"{len(findings)} note(s). Nothing here blocks the change."
+
+    if gates_only:
+        round_no = rounds_done
+    else:
+        remember(
+            state,
+            key,
+            head_sha=diff.head_sha,
+            findings=findings,
+            changed_paths=diff.paths,
+        )
+        save_state(settings.state_path, state)
+        round_no = int(prior_review(state, key).get("rounds") or 1)
+
+    return Appraisal(
+        verdict=verdict,
+        summary=summary,
+        findings=findings,
+        calls=calls,
+        round=round_no,
+        incremental=diff.incremental,
+        truncated=diff.truncated,
+        base_ref=diff.base_ref,
+        head_sha=diff.head_sha,
+        branch=diff.branch,
+        notes=notes,
+    )
