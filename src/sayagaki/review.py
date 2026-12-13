@@ -485,6 +485,7 @@ def run_review(
             snapshot_hash=snapshot_hash,
             verified=verify,
             truncated=diff.truncated,
+            reviewed_chars=len(diff.text),
         )
         if save_review_record(
             settings.state_path,
@@ -523,14 +524,14 @@ def _cached_snapshot_matches(
 ) -> bool:
     if not diff.head_sha or previous.get("last_head") != diff.head_sha:
         return False
-    stored_verified = previous.get("verified")
-    if stored_verified is None:
-        if verify:
+    if verify and not bool(previous.get("verified")):
+        return False
+    if previous.get("truncated"):
+        if not diff.truncated:
             return False
-    elif verify and not bool(stored_verified):
-        return False
-    if previous.get("truncated") and not diff.truncated:
-        return False
+        reviewed_chars = int(previous.get("reviewed_chars") or 0)
+        if reviewed_chars and len(diff.text) > reviewed_chars:
+            return False
     stored_snapshot = str(previous.get("snapshot_hash") or "")
     stored_content = str(previous.get("content_hash") or "")
     if stored_snapshot:

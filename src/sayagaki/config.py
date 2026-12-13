@@ -29,6 +29,7 @@ class Settings:
     max_rounds: int
     repo: Path
     state_dir: Path | None = None
+    spend_dir: Path | None = None
     max_reviews_per_hour: int = 6
     max_reviews_per_repo_per_day: int = 8
 
@@ -40,6 +41,8 @@ class Settings:
 
     @property
     def spend_path(self) -> Path:
+        if self.spend_dir is not None:
+            return self.spend_dir / "spend.json"
         if self.state_dir is not None:
             parts = self.state_dir.parts
             if "__advisory__" in parts:

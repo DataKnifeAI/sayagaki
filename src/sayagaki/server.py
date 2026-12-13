@@ -166,7 +166,7 @@ def review_request(
         body = json.dumps({"error": "repository identity is not allowed"}) + "\n"
         return 400, body, "application/json"
     repo_state.mkdir(parents=True, exist_ok=True)
-    scoped = replace(settings, repo=repo_state, state_dir=repo_state)
+    scoped = replace(settings, repo=repo_state, state_dir=repo_state, spend_dir=state_root)
     diff = diff_from_text(
         diff_text,
         repo=repo_state,

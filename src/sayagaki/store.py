@@ -167,6 +167,7 @@ def review_record(
     snapshot_hash: str = "",
     verified: bool = False,
     truncated: bool = False,
+    reviewed_chars: int = 0,
 ) -> dict[str, Any]:
     closed = set(previous.get("closed") or [])
     open_before = {
@@ -192,6 +193,7 @@ def review_record(
         "snapshot_hash": snapshot_hash,
         "verified": bool(verified),
         "truncated": bool(truncated),
+        "reviewed_chars": int(reviewed_chars) if truncated else 0,
         "closed": sorted(closed),
         "findings": [item.to_dict() for item in stored],
         "verdict": "request_changes" if any(item.blocking for item in stored) else "comment",

@@ -537,8 +537,20 @@ def _load_project_env(repo: Path) -> None:
 
 
 def _advisory_settings(settings: Settings) -> Settings:
-    base = settings.state_dir if settings.state_dir is not None else settings.repo / ".sayagaki"
-    return replace(settings, state_dir=base / "__advisory__" / "local")
+    if settings.state_dir is not None:
+        parts = settings.state_dir.parts
+        base = (
+            Path(*parts[: parts.index("__advisory__")])
+            if "__advisory__" in parts
+            else settings.state_dir.parent
+        )
+    else:
+        base = settings.repo / ".sayagaki"
+    return replace(
+        settings,
+        state_dir=base / "__advisory__" / "local",
+        spend_dir=base,
+    )
 
 
 def _bound_repository(root: Path | None) -> str:
