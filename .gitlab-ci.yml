@@ -1,0 +1,223 @@
+# Sayagaki — Harbor publish and nprd-apps operator deploy
+#
+# Source: GitHub DataKnifeAI/sayagaki → mirror → gitlab.com/dk-raas/dkai/agents/sayagaki
+# Group CI vars (dk-raas/dkai): HARBOR_*
+# Project vars: SAYAGAKI_CONFIG (nprd routing) and NPRD_APPS_KUBECONFIG.
+# Do not read FACELESS_CONFIG here. That group file routes Freya to prd-apps.
+
+stages:
+  - test
+  - docker
+  - deploy
+
+variables:
+  HARBOR_PROJECT: library
+  REVIEW_IMAGE: sayagaki
+  OPERATOR_IMAGE: sayagaki-operator
+
+workflow:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
+test-python:
+  stage: test
+  image: harbor.dataknife.net/dockerhub/library/python:3.12-slim
+  tags:
+    - kubernetes
+  script:
+    - pip install -e ".[dev]"
+    - python -m ruff check src tests
+    - python -m pytest -q
+
+test-operator:
+  stage: test
+  image: rust:1.89-bookworm
+  tags:
+    - kubernetes
+  script:
+    - cargo test --workspace
+
+.harbor-auth: &harbor-auth
+  - |
+    set -euo pipefail
+    if [ -z "${HARBOR_REGISTRY:-}" ] || [ -z "${HARBOR_PROJECT:-}" ]; then
+      echo "HARBOR_REGISTRY and HARBOR_PROJECT CI variables are required"
+      exit 1
+    fi
+    HARBOR_AUTH_USER="${HARBOR_USERNAME:-${HARBOR_USER:-}}"
+    if [ -n "$HARBOR_AUTH_USER" ] && [ -n "${HARBOR_PASSWORD:-}" ]; then
+      AUTH=$(printf '%s' "$HARBOR_AUTH_USER:$HARBOR_PASSWORD" | base64 | tr -d '\n')
+      mkdir -p ~/.docker
+      printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$HARBOR_REGISTRY" "$AUTH" > ~/.docker/config.json
+    fi
+
+.publish_template: &publish_template
+  stage: docker
+  image:
+    name: moby/buildkit:rootless
+    entrypoint: [""]
+  tags:
+    - kubernetes
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  before_script: *harbor-auth
+
+publish-review:
+  <<: *publish_template
+  needs:
+    - test-python
+    - test-operator
+  script:
+    - |
+      set -euo pipefail
+      DEST="$HARBOR_REGISTRY/$HARBOR_PROJECT/$REVIEW_IMAGE"
+      SHA_TAG="${CI_COMMIT_SHORT_SHA:-$CI_PIPELINE_ID}"
+      echo "Building $REVIEW_IMAGE → $DEST (sha=$SHA_TAG)"
+      buildctl-daemonless.sh build \
+        --frontend dockerfile.v0 \
+        --local context=. \
+        --local dockerfile=. \
+        --opt filename=Dockerfile \
+        --import-cache type=registry,ref="$DEST:buildcache",ignore-error=true \
+        --export-cache type=registry,ref="$DEST:buildcache",mode=max \
+        --output type=image,name="$DEST:latest",push=true \
+        --output type=image,name="$DEST:$SHA_TAG",push=true
+
+publish-operator:
+  <<: *publish_template
+  needs:
+    - test-python
+    - test-operator
+  script:
+    - |
+      set -euo pipefail
+      DEST="$HARBOR_REGISTRY/$HARBOR_PROJECT/$OPERATOR_IMAGE"
+      SHA_TAG="${CI_COMMIT_SHORT_SHA:-$CI_PIPELINE_ID}"
+      echo "Building $OPERATOR_IMAGE → $DEST (sha=$SHA_TAG)"
+      buildctl-daemonless.sh build \
+        --frontend dockerfile.v0 \
+        --local context=. \
+        --local dockerfile=. \
+        --opt filename=Dockerfile.operator \
+        --import-cache type=registry,ref="$DEST:buildcache",ignore-error=true \
+        --export-cache type=registry,ref="$DEST:buildcache",mode=max \
+        --output type=image,name="$DEST:latest",push=true \
+        --output type=image,name="$DEST:$SHA_TAG",push=true
+
+deploy:
+  stage: deploy
+  image: alpine/k8s:1.31.5
+  tags:
+    - kubernetes
+  needs:
+    - publish-review
+    - publish-operator
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  variables:
+    KUBECONFIG: /tmp/kubeconfig
+  before_script:
+    - |
+      set -euo pipefail
+      CLUSTER="nprd-apps"
+      CONTEXT="nprd-apps"
+      NAMESPACE="sayagaki-system"
+      REVIEW_NAMESPACE="sayagaki"
+      REVIEW_NAME="sayagaki"
+      KUBECONFIG_VAR="NPRD_APPS_KUBECONFIG"
+      if [ -n "${SAYAGAKI_CONFIG:-}" ]; then
+        echo "Loading SAYAGAKI_CONFIG"
+        if [ -f "$SAYAGAKI_CONFIG" ]; then
+          CFG_FILE="$SAYAGAKI_CONFIG"
+        else
+          CFG_FILE=/tmp/sayagaki-config.yaml
+          printf '%s\n' "$SAYAGAKI_CONFIG" > "$CFG_FILE"
+        fi
+        val() { sed -n "s/^[[:space:]]*$1:[[:space:]]*//p" "$CFG_FILE" | head -1 | tr -d '"' | tr -d "'"; }
+        _c="$(val cluster || true)"; [ -n "${_c}" ] && CLUSTER="$_c"
+        _x="$(val context || true)"; [ -n "${_x}" ] && CONTEXT="$_x"
+        _n="$(val namespace || true)"; [ -n "${_n}" ] && NAMESPACE="$_n"
+        _r="$(val review_namespace || true)"; [ -n "${_r}" ] && REVIEW_NAMESPACE="$_r"
+        _name="$(val review_name || true)"; [ -n "${_name}" ] && REVIEW_NAME="$_name"
+        _k="$(val kubeconfig_var || true)"; [ -n "${_k}" ] && KUBECONFIG_VAR="$_k"
+      fi
+      if [ "$CLUSTER" != "nprd-apps" ] || [ "$CONTEXT" != "nprd-apps" ]; then
+        echo "Sayagaki deploys only to nprd-apps"
+        exit 1
+      fi
+      eval "KC_RAW=\${$KUBECONFIG_VAR:-}"
+      if [ -z "${KC_RAW}" ]; then
+        echo "Missing kubeconfig variable: $KUBECONFIG_VAR"
+        exit 1
+      fi
+      if printf '%s' "$KC_RAW" | base64 -d > "$KUBECONFIG" 2>/dev/null; then
+        :
+      else
+        printf '%s\n' "$KC_RAW" > "$KUBECONFIG"
+      fi
+      chmod 600 "$KUBECONFIG"
+      export KUBECONFIG
+      kubectl config use-context "$CONTEXT" 2>/dev/null || kubectl config get-contexts
+      echo "Deploy target cluster=$CLUSTER context=$CONTEXT operator_ns=$NAMESPACE review_ns=$REVIEW_NAMESPACE"
+      printf '%s\n' "$NAMESPACE" > /tmp/sayagaki-operator-ns
+      printf '%s\n' "$REVIEW_NAMESPACE" > /tmp/sayagaki-review-ns
+      printf '%s\n' "$REVIEW_NAME" > /tmp/sayagaki-review-name
+  script:
+    - |
+      set -euo pipefail
+      SHA_TAG="${CI_COMMIT_SHORT_SHA:-$CI_PIPELINE_ID}"
+      NAMESPACE="$(cat /tmp/sayagaki-operator-ns)"
+      REVIEW_NAMESPACE="$(cat /tmp/sayagaki-review-ns)"
+      REVIEW_NAME="$(cat /tmp/sayagaki-review-name)"
+      OPERATOR_IMAGE_REF="$HARBOR_REGISTRY/$HARBOR_PROJECT/$OPERATOR_IMAGE:$SHA_TAG"
+      REVIEW_IMAGE_REF="$HARBOR_REGISTRY/$HARBOR_PROJECT/$REVIEW_IMAGE:$SHA_TAG"
+      wait_deploy_image() {
+        _ns="$1"; _dep="$2"; _want="$3"; _timeout="${4:-300}"
+        _deadline=$(( $(date +%s) + _timeout ))
+        echo "Waiting for $_ns/$_dep to run $_want (timeout ${_timeout}s)"
+        while true; do
+          _imgs="$(kubectl -n "$_ns" get "deployment/$_dep" -o jsonpath='{range .spec.template.spec.containers[*]}{.image}{"\n"}{end}' 2>/dev/null || true)"
+          if printf '%s\n' "$_imgs" | grep -qxF "$_want"; then
+            _left=$(( _deadline - $(date +%s) ))
+            [ "$_left" -lt 30 ] && _left=30
+            kubectl -n "$_ns" rollout status "deployment/$_dep" --timeout="${_left}s"
+            return 0
+          fi
+          if [ "$(date +%s)" -ge "$_deadline" ]; then
+            echo "timeout: $_ns/$_dep never showed image $_want (have: ${_imgs:-<none>})" >&2
+            return 1
+          fi
+          sleep 5
+        done
+      }
+      echo "Applying CRD and operator, then rolling $OPERATOR_IMAGE_REF"
+      kubectl apply -f config/crd/sayagaki.dataknife.ai_sayagakis.yaml
+      kubectl apply -k config/default
+      kubectl -n "$NAMESPACE" set image deployment/sayagaki-operator \
+        manager="$OPERATOR_IMAGE_REF"
+      kubectl -n "$NAMESPACE" annotate deployment/sayagaki-operator \
+        sayagaki.dataknife.ai/deployed-sha="$CI_COMMIT_SHA" \
+        --overwrite
+      wait_deploy_image "$NAMESPACE" sayagaki-operator "$OPERATOR_IMAGE_REF" 300
+      echo "Applying the review resource with image tag $SHA_TAG"
+      sed "s/tag: \"0.1.0\"/tag: \"$SHA_TAG\"/" \
+        config/samples/sayagaki_v1alpha1_sayagaki.yaml > /tmp/sayagaki.yaml
+      kubectl apply -f /tmp/sayagaki.yaml
+      wait_deploy_image "$REVIEW_NAMESPACE" "$REVIEW_NAME" "$REVIEW_IMAGE_REF" 300
+      phase="$(kubectl -n "$REVIEW_NAMESPACE" get sayagaki "$REVIEW_NAME" -o jsonpath='{.status.phase}')"
+      echo "Sayagaki phase=$phase"
+      if [ "$phase" != "Ready" ]; then
+        echo "Sayagaki did not become Ready"
+        exit 1
+      fi
+      unset SSL_CERT_FILE
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        if curl -fsS "https://sayagaki.dataknife.net/healthz" | grep -q '"ok": true'; then
+          echo "Live health check passed"
+          exit 0
+        fi
+        sleep 3
+      done
+      echo "Live health check failed"
+      exit 1

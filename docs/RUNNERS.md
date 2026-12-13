@@ -6,6 +6,12 @@ Sayagaki runs in the cluster. GitHub Actions runners send the pull request diff 
 
 Target **nprd-apps**. Review jobs and runners stay off prd, the same split as the ARC reinstall plan.
 
+GitHub is the source of truth. A push to `main` mirrors to [dk-raas/dkai/agents/sayagaki](https://gitlab.com/dk-raas/dkai/agents/sayagaki). GitLab CI then builds `library/sayagaki` and `library/sayagaki-operator`, tags both with the short commit SHA, and rolls the operator and review Deployment on nprd-apps.
+
+The deploy job reads the project file variable `SAYAGAKI_CONFIG` and the kubeconfig variable `NPRD_APPS_KUBECONFIG`. The example routing file is `deploy/nprd-config.example.yaml`. The job does not use `PRD_APPS_KUBECONFIG` or `FACELESS_CONFIG`, because that group file routes other projects to prd-apps. The deploy identity lives in `sayagaki-ci` and is applied with `kubectl apply -k config/ci`.
+
+The manual install below is the first-time path. Later operator updates come from that pipeline.
+
 1. Build and publish `harbor.dataknife.net/library/sayagaki:0.1.0` and `harbor.dataknife.net/library/sayagaki-operator:0.1.0`.
 2. Put `harbor-registry-secret` in `sayagaki-system` and `sayagaki`.
 3. Install the operator:

@@ -1,0 +1,14 @@
+# Example SAYAGAKI_CONFIG for the GitLab mirror dk-raas/dkai/agents/sayagaki.
+# Store as a protected file variable named SAYAGAKI_CONFIG.
+# Do not put the kubeconfig here. That stays in NPRD_APPS_KUBECONFIG.
+#
+# This file is the nprd routing config. It is not the group FACELESS_CONFIG,
+# which points Freya deploys at prd-apps.
+
+cluster: nprd-apps
+context: nprd-apps
+kubeconfig_var: NPRD_APPS_KUBECONFIG
+namespace: sayagaki-system
+review_namespace: sayagaki
+review_name: sayagaki
+harbor_project: library

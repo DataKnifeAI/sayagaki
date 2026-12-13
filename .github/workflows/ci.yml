@@ -24,3 +24,16 @@ jobs:
         run: make install
       - name: Verify
         run: make verify
+
+  push-to-gitlab:
+    name: Push to GitLab
+    uses: DataKnifeAI/github-workflows/.github/workflows/reusable-gitlab-mirror-push.yml@main
+    needs:
+      - verify
+    if: >-
+      always() &&
+      needs.verify.result == 'success' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main'
+    secrets: inherit
+    with:
+      gitlab_mirror_path: dk-raas/dkai/agents/sayagaki
