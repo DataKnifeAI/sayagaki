@@ -45,7 +45,10 @@ def test_reusable_workflow_delegates_to_composite_action() -> None:
     text = (
         WORKFLOWS_ROOT / ".github/workflows/reusable-sayagaki-review.yml"
     ).read_text(encoding="utf-8")
-    assert "uses: ./.github/actions/sayagaki-review" in text
+    assert (
+        "DataKnifeAI/github-workflows/.github/actions/sayagaki-review@" in text
+    )
+    assert "uses: ./.github/actions/sayagaki-review" not in text
     assert "run:" not in text
 
 
