@@ -13,7 +13,7 @@ from sayagaki.llm import HttpChatClient
 from sayagaki.report import render_json, render_markdown
 from sayagaki.review import RoundLimit, run_review
 from sayagaki.spend import SpendLimit
-from sayagaki.store import load_state
+from sayagaki.store import coverage_checkpoint, load_state
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -35,6 +35,24 @@ def _parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="Host the review API for cluster runners")
     serve.add_argument("--host", default="0.0.0.0")
     serve.add_argument("--port", type=int, default=8080)
+
+    sub.add_parser(
+        "github-install",
+        help="Install the trusted publisher checkout and verify GitHub review helpers",
+    )
+    sub.add_parser(
+        "github-check-config",
+        help="Require SAYAGAKI_URL and SAYAGAKI_API_TOKEN for review jobs",
+    )
+    github_review_cmd = sub.add_parser(
+        "github-review", help="Send the checked-out diff to the hosted reviewer"
+    )
+    github_review_cmd.add_argument(
+        "--replay",
+        action="store_true",
+        help="Return the stored appraisal for this head without a new model round",
+    )
+    sub.add_parser("github-publish", help="Submit the hosted appraisal as a GitHub review")
     return parser
 
 
@@ -44,6 +62,22 @@ def main(argv: list[str] | None = None) -> int:
         from sayagaki.server import serve
 
         return serve(args.host, args.port)
+    if args.command == "github-install":
+        from sayagaki.github_ci import github_install
+
+        return github_install()
+    if args.command == "github-check-config":
+        from sayagaki.github_ci import github_check_config
+
+        return github_check_config()
+    if args.command == "github-review":
+        from sayagaki.github_ci import github_review
+
+        return github_review(replay=bool(args.replay))
+    if args.command == "github-publish":
+        from sayagaki.github_ci import github_publish
+
+        return github_publish()
     try:
         repo = find_repo(Path(args.repo).resolve())
     except GitError as exc:
@@ -74,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
         preview = collect_diff(repo, base=args.base, max_chars=settings.max_diff_chars)
         key = f"{preview.branch}|{preview.base_ref}"
         previous = (state.get("reviews") or {}).get(key) or {}
-        previous_head = previous.get("last_head")
+        previous_head = coverage_checkpoint(previous if isinstance(previous, dict) else {})
     try:
         diff = collect_diff(
             repo,
@@ -114,7 +148,11 @@ def main(argv: list[str] | None = None) -> int:
 
     text = render_json(appraisal) if args.json else render_markdown(appraisal)
     sys.stdout.write(text)
-    return 2 if appraisal.verdict == "request_changes" else 0
+    if appraisal.verdict == "request_changes":
+        return 2
+    if appraisal.verdict == "error":
+        return 4
+    return 0
 
 
 if __name__ == "__main__":

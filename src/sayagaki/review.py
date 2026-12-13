@@ -12,11 +12,69 @@ from sayagaki.llm import ChatClient
 from sayagaki.models import BLOCKING, Appraisal, Finding, ModelCall
 from sayagaki.prompts import ADJUDICATOR_SYSTEM, SCOUT_SYSTEM, adjudicator_user, scout_user
 from sayagaki.spend import SpendLimit, record_review, spend_blocked
-from sayagaki.store import load_state, prior_review, remember, review_key, save_state
+from sayagaki.store import (
+    carry_forward_open,
+    coverage_complete,
+    load_state,
+    prior_review,
+    review_key,
+    review_record,
+    save_review_record,
+)
 
 
 class RoundLimit(RuntimeError):
     """Raised when the branch already used its review rounds."""
+
+
+def _usable_finding(item: object) -> bool:
+    if not isinstance(item, dict):
+        return False
+    title = str(item.get("title") or "").strip()
+    path = str(item.get("path") or "").strip()
+    return bool(title and path)
+
+
+def _scout_schema_ok(payload: dict) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    items = payload.get("findings")
+    if not isinstance(items, list):
+        return False
+    return all(_usable_finding(item) for item in items)
+
+
+def _adjudication_decision_ok(item: object) -> bool:
+    if not isinstance(item, dict):
+        return False
+    fingerprint = str(item.get("fingerprint") or "").strip()
+    if not fingerprint:
+        return False
+    return isinstance(item.get("keep"), bool)
+
+
+def _adjudication_schema_ok(payload: dict, disputed: list[Finding]) -> bool:
+    if not disputed:
+        return True
+    if not isinstance(payload, dict):
+        return False
+    items = payload.get("findings")
+    if not isinstance(items, list):
+        return False
+    if not all(_adjudication_decision_ok(item) for item in items):
+        return False
+    decided = {
+        str(item.get("fingerprint") or "").strip()
+        for item in items
+        if isinstance(item, dict)
+    }
+    return {item.fingerprint for item in disputed}.issubset(decided)
+
+
+def _stored_truncated(previous: dict, diff: ReviewDiff) -> bool:
+    if "truncated" in previous:
+        return bool(previous.get("truncated"))
+    return diff.truncated
 
 
 def _findings_from_payload(payload: dict, source: str) -> list[Finding]:
@@ -95,6 +153,54 @@ def _rank(severity: str) -> int:
     return {"info": 0, "minor": 1, "major": 2, "critical": 3}.get(severity, 1)
 
 
+def _incomplete_coverage(call_a: ModelCall, call_b: ModelCall) -> Finding:
+    failed = []
+    if not call_a.ok:
+        failed.append(f"Scout A: {call_a.error or 'unparseable reply'}")
+    if not call_b.ok:
+        failed.append(f"Scout B: {call_b.error or 'unparseable reply'}")
+    return Finding(
+        path="sayagaki",
+        line=1,
+        severity="major",
+        category="coverage",
+        title="Incomplete scout coverage",
+        detail=(
+            "A scout reply was missing, failed, or unparseable. "
+            "Incomplete scout coverage is not a clean appraisal."
+        ),
+        evidence="; ".join(failed)[:240],
+        source="gate",
+        blocking=True,
+    )
+
+
+def _incomplete_adjudication(judge_call: ModelCall, *, schema_ok: bool) -> Finding:
+    if judge_call.ok and not schema_ok:
+        evidence = "Adjudicator reply missing findings list or incomplete decisions"
+        detail = (
+            "The adjudicator reply was schema-invalid or incomplete for disputed items. "
+            "Incomplete adjudication is not a clean appraisal."
+        )
+    else:
+        evidence = judge_call.error or "unparseable reply"
+        detail = (
+            "The adjudicator reply was missing, failed, or unparseable. "
+            "Incomplete adjudication is not a clean appraisal."
+        )
+    return Finding(
+        path="sayagaki",
+        line=1,
+        severity="major",
+        category="coverage",
+        title="Incomplete adjudication",
+        detail=detail,
+        evidence=evidence[:240],
+        source="gate",
+        blocking=True,
+    )
+
+
 def apply_adjudication(disputed: list[Finding], payload: dict) -> list[Finding]:
     decisions = payload.get("findings") if isinstance(payload, dict) else None
     if not isinstance(decisions, list):
@@ -104,7 +210,7 @@ def apply_adjudication(disputed: list[Finding], payload: dict) -> list[Finding]:
     for decision in decisions:
         if not isinstance(decision, dict) or not decision.get("keep"):
             continue
-        fingerprint = str(decision.get("fingerprint") or "")
+        fingerprint = str(decision.get("fingerprint") or "").strip()
         finding = by_fp.get(fingerprint)
         if finding is None:
             continue
@@ -125,10 +231,50 @@ def _drop_closed(
 ) -> list[Finding]:
     kept: list[Finding] = []
     for item in findings:
+        if item.source == "gate":
+            kept.append(item)
+            continue
         if item.fingerprint in closed and item.path not in changed_paths:
             continue
         kept.append(item)
     return kept
+
+
+def replay_stored_review(settings: Settings, diff: ReviewDiff) -> Appraisal | None:
+    """Return the committed appraisal for this head without a model round."""
+    if not diff.head_sha:
+        return None
+    state = load_state(settings.state_path)
+    key = review_key(diff.branch, diff.base_ref)
+    previous = prior_review(state, key)
+    if int(previous.get("rounds") or 0) <= 0:
+        return None
+    if str(previous.get("last_head") or "") != diff.head_sha:
+        return None
+    if not coverage_complete(previous):
+        verdict = str(previous.get("verdict") or "")
+        has_blocking = any(
+            isinstance(item, dict) and item.get("blocking")
+            for item in (previous.get("findings") or [])
+        )
+        if verdict == "comment" and not has_blocking:
+            return None
+    appraisal = _cached_appraisal(previous, diff)
+    notes = list(appraisal.notes)
+    notes.insert(0, "Replayed the stored appraisal for this head.")
+    return Appraisal(
+        verdict=appraisal.verdict,
+        summary=appraisal.summary,
+        findings=appraisal.findings,
+        calls=[],
+        round=appraisal.round,
+        incremental=appraisal.incremental,
+        truncated=appraisal.truncated,
+        base_ref=appraisal.base_ref,
+        head_sha=appraisal.head_sha,
+        branch=appraisal.branch,
+        notes=notes,
+    )
 
 
 def run_review(
@@ -150,6 +296,7 @@ def run_review(
         and diff.head_sha
         and previous.get("last_head") == diff.head_sha
         and rounds_done > 0
+        and coverage_complete(previous)
     ):
         return _cached_appraisal(previous, diff)
 
@@ -169,11 +316,13 @@ def run_review(
                 gates_only = True
 
     calls: list[ModelCall] = []
+    covered = False
     if not gates_only:
         if client is None:
             raise RuntimeError("No model client is configured.")
         if not diff.text.strip():
             notes.append("The diff is empty.")
+            covered = True
         else:
             repository = settings.repo.name
             blocked = spend_blocked(
@@ -208,62 +357,105 @@ def run_review(
                 )
                 payload_a, call_a = future_a.result()
                 payload_b, call_b = future_b.result()
-            calls.extend([call_a, call_b])
-            if not call_a.ok and not call_b.ok:
-                raise RuntimeError(call_a.error or call_b.error or "both scouts failed")
-            scout_a = _findings_from_payload(payload_a, "scout_a") if call_a.ok else []
-            scout_b = _findings_from_payload(payload_b, "scout_b") if call_b.ok else []
-            if not call_a.ok:
-                notes.append(f"Scout A failed: {call_a.error}")
-            if not call_b.ok:
-                notes.append(f"Scout B failed: {call_b.error}")
-            confirmed, disputed = merge_scouts(scout_a, scout_b)
-            needs_judge = [item for item in disputed if item.severity in BLOCKING] or [
-                item for item in confirmed if item.severity in BLOCKING
-            ]
-            judged: list[Finding] = []
-            if disputed or needs_judge:
-                judge_payload, judge_call = client.complete(
-                    role="adjudicator",
-                    model=settings.adjudicator,
-                    system=ADJUDICATOR_SYSTEM,
-                    user=adjudicator_user(
-                        diff.text,
-                        [
-                            item.to_dict()
-                            for item in disputed + confirmed
-                            if item.severity in BLOCKING or item in disputed
-                        ],
-                    ),
+            if call_a.ok and not _scout_schema_ok(payload_a):
+                call_a.ok = False
+                call_a.error = (
+                    call_a.error
+                    or "scout reply missing findings list or has malformed entries"
                 )
-                calls.append(judge_call)
-                if judge_call.ok:
-                    judged = apply_adjudication(disputed, judge_payload)
-                    # A confirmed major finding stays unless the adjudicator explicitly drops it.
-                    dropped = {
-                        str(item.get("fingerprint"))
-                        for item in (judge_payload.get("findings") or [])
-                        if isinstance(item, dict) and item.get("keep") is False
-                    }
-                    confirmed = [item for item in confirmed if item.fingerprint not in dropped]
-                else:
-                    notes.append(f"Adjudicator failed: {judge_call.error}")
-                    notes.append("Disputed findings were kept as notes.")
-                    for item in disputed:
-                        item.severity = "minor" if item.severity in BLOCKING else item.severity
+            if call_b.ok and not _scout_schema_ok(payload_b):
+                call_b.ok = False
+                call_b.error = (
+                    call_b.error
+                    or "scout reply missing findings list or has malformed entries"
+                )
+            calls.extend([call_a, call_b])
+            incomplete = not call_a.ok or not call_b.ok
+            adjudication_ok = True
+            if not call_a.ok and not call_b.ok:
+                notes.append(
+                    f"Both scouts failed: {call_a.error or call_b.error or 'no reply'}"
+                )
+                notes.append("Incomplete scout coverage is not a clean appraisal.")
+                scout_a: list[Finding] = []
+                scout_b: list[Finding] = []
+                disputed: list[Finding] = []
+            else:
+                if not call_a.ok:
+                    notes.append(f"Scout A failed: {call_a.error}")
+                if not call_b.ok:
+                    notes.append(f"Scout B failed: {call_b.error}")
+                if incomplete:
+                    notes.append("Incomplete scout coverage is not a clean appraisal.")
+                scout_a = _findings_from_payload(payload_a, "scout_a") if call_a.ok else []
+                scout_b = _findings_from_payload(payload_b, "scout_b") if call_b.ok else []
+                confirmed, disputed = merge_scouts(scout_a, scout_b)
+                needs_judge = [item for item in disputed if item.severity in BLOCKING] or [
+                    item for item in confirmed if item.severity in BLOCKING
+                ]
+                judged: list[Finding] = []
+                if disputed or needs_judge:
+                    judge_payload, judge_call = client.complete(
+                        role="adjudicator",
+                        model=settings.adjudicator,
+                        system=ADJUDICATOR_SYSTEM,
+                        user=adjudicator_user(
+                            diff.text,
+                            [
+                                item.to_dict()
+                                for item in disputed + confirmed
+                                if item.severity in BLOCKING or item in disputed
+                            ],
+                        ),
+                    )
+                    calls.append(judge_call)
+                    if judge_call.ok and _adjudication_schema_ok(judge_payload, disputed):
+                        judged = apply_adjudication(disputed, judge_payload)
+                        # Confirmed majors stay unless the adjudicator drops them.
+                        dropped = {
+                            str(item.get("fingerprint") or "").strip()
+                            for item in (judge_payload.get("findings") or [])
+                            if isinstance(item, dict) and item.get("keep") is False
+                        }
+                        confirmed = [
+                            item for item in confirmed if item.fingerprint not in dropped
+                        ]
+                    else:
+                        adjudication_ok = False
+                        schema_ok = bool(judge_call.ok) and _adjudication_schema_ok(
+                            judge_payload, disputed
+                        )
+                        if judge_call.ok:
+                            notes.append(
+                                "Adjudicator reply missing findings list or "
+                                "incomplete decisions for disputed items."
+                            )
+                        else:
+                            notes.append(f"Adjudicator failed: {judge_call.error}")
+                        notes.append(
+                            "Adjudication was unavailable, so disputed blocking findings were kept."
+                        )
+                        judged.extend(disputed)
+                        findings.append(
+                            _incomplete_adjudication(judge_call, schema_ok=schema_ok)
+                        )
+                findings.extend(confirmed)
+                findings.extend(judged)
+                # Non-blocking disputed findings that the adjudicator never saw stay notes.
+                seen = {item.fingerprint for item in findings}
+                for item in disputed:
+                    if item.fingerprint not in seen and item.severity not in BLOCKING:
                         item.blocking = False
-                        judged.append(item)
-            findings.extend(confirmed)
-            findings.extend(judged)
-            # Non-blocking disputed findings that the adjudicator never saw stay notes.
-            seen = {item.fingerprint for item in findings}
-            for item in disputed:
-                if item.fingerprint not in seen and item.severity not in BLOCKING:
-                    item.blocking = False
-                    findings.append(item)
+                        findings.append(item)
+            if incomplete:
+                findings.append(_incomplete_coverage(call_a, call_b))
+            covered = (not incomplete) and adjudication_ok
 
     closed = set(previous.get("closed") or [])
-    findings = stamp(_drop_closed(findings, closed, diff.paths))
+    findings = stamp(findings)
+    if not gates_only:
+        findings = carry_forward_open(previous, findings, coverage_complete_now=covered)
+    findings = _drop_closed(findings, closed, diff.paths)
     blocking = [item for item in findings if item.blocking]
     verdict = "request_changes" if blocking else "comment"
     if not findings:
@@ -276,16 +468,34 @@ def run_review(
     if gates_only:
         round_no = rounds_done
     else:
-        remember(
-            state,
-            key,
+        lock_head = str(previous.get("last_head") or "")
+        lock_rounds = int(previous.get("rounds") or 0)
+        lock_revision = int(previous.get("revision") or 0)
+        record = review_record(
+            previous,
             head_sha=diff.head_sha,
             findings=findings,
             changed_paths=diff.paths,
             summary=summary,
+            coverage_complete=covered,
+            truncated=diff.truncated,
         )
-        save_state(settings.state_path, state)
-        round_no = int(prior_review(state, key).get("rounds") or 1)
+        if save_review_record(
+            settings.state_path,
+            key,
+            record,
+            expect_last_head=lock_head,
+            expect_rounds=lock_rounds,
+            expect_revision=lock_revision,
+        ):
+            round_no = int(record.get("rounds") or 1)
+        else:
+            notes.append("Concurrent review changed state; this appraisal was not stored.")
+            verdict = "error"
+            summary = "Concurrent review changed state; this appraisal was not stored."
+            round_no = int(
+                prior_review(load_state(settings.state_path), key).get("rounds") or lock_rounds or 1
+            )
 
     return Appraisal(
         verdict=verdict,
@@ -333,7 +543,7 @@ def _cached_appraisal(previous: dict, diff: ReviewDiff) -> Appraisal:
         calls=[],
         round=int(previous.get("rounds") or 1),
         incremental=diff.incremental,
-        truncated=diff.truncated,
+        truncated=_stored_truncated(previous, diff),
         base_ref=diff.base_ref,
         head_sha=diff.head_sha,
         branch=diff.branch,

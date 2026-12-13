@@ -2,6 +2,20 @@
 
 Sayagaki runs in the cluster. GitHub Actions runners send the pull request diff to that service. The runner does not hold the model key.
 
+## Surfaces
+
+Review runs through three entry points; they share one engine and appraisal contract:
+
+| Surface | Use | CI? |
+|---------|-----|-----|
+| **CLI** | `sayagaki review` on a local git checkout (models on the host or gates-only) | GitHub Actions use sibling `sayagaki github-*` commands that call the **hosted API** and GitHub publish helpers — not a second review implementation |
+| **API** | `POST /v1/review` on the cluster Deployment (`sayagaki serve`) | Primary path for pull request automation |
+| **MCP** | `sayagaki mcp` for IDE and agents | Not used in CI |
+
+For development, run `sayagaki review` in the repo you are changing. In CI, workflows in [DataKnifeAI/github-workflows](https://github.com/DataKnifeAI/github-workflows) only check out git, install a **pinned** Sayagaki ref for trusted `github-publish` helpers, set `SAYAGAKI_URL` / `SAYAGAKI_API_TOKEN`, and invoke CLI subcommands (`github-review` → hosted API, `github-publish` → GitHub REST). They do not embed review, diff, or model logic in YAML.
+
+**Migration:** Consumer repositories should call `DataKnifeAI/github-workflows` reusable workflows and composite actions—not copies under `sayagaki/.github/workflows` or `sayagaki/.github/actions`. This repository keeps `sayagaki/.github/workflows/review.yml` as a dogfood caller that pins immutable workflow and `sayagaki_ref` SHAs.
+
 ## Cluster
 
 Target **nprd-apps**. Review jobs and runners stay off prd, the same split as the ARC reinstall plan.
@@ -11,6 +25,8 @@ GitHub is the source of truth. A push to `main` mirrors to [dk-raas/dkai/agents/
 The deploy job reads the project file variable `SAYAGAKI_CONFIG` and the kubeconfig variable `NPRD_APPS_KUBECONFIG`. The example routing file is `deploy/nprd-config.example.yaml`. The job does not use `PRD_APPS_KUBECONFIG` or `FACELESS_CONFIG`, because that group file routes other projects to prd-apps. The deploy identity lives in `sayagaki-ci` and is applied with `kubectl apply -k config/ci`. Operator ClusterRole and ClusterRoleBinding stay with the privileged install. The deploy job applies the CRD, operator namespace, operator Deployment, and review resource. It does not apply operator RBAC.
 
 The manual install below is the first-time path. Later operator updates come from that pipeline.
+
+**Rollout quiesce:** The GitLab deploy job rolls the review image and waits for Kubernetes rollout. It does not serialize writers on the review volume. Before upgrading hosted review logic, scale the review Deployment to zero (or otherwise confirm no old pods are writing) so a stale process cannot overwrite `state.json` after the new revision starts. The operator clamps review replicas to at least one, so flipping replicas in the CR alone is not a safe quiesce—pause writers on the shared volume explicitly.
 
 1. Build and publish `harbor.dataknife.net/library/sayagaki:0.1.0` and `harbor.dataknife.net/library/sayagaki-operator:0.1.0`.
 2. Put `harbor-registry-secret` in `sayagaki-system` and `sayagaki`.
@@ -55,18 +71,27 @@ on:
 
 jobs:
   review:
-    uses: DataKnifeAI/sayagaki/.github/workflows/reusable-review.yml@main
+    uses: DataKnifeAI/github-workflows/.github/workflows/reusable-sayagaki-review.yml@v1
     secrets:
       SAYAGAKI_API_TOKEN: ${{ secrets.SAYAGAKI_API_TOKEN }}
     with:
+      sayagaki_ref: v0.1.0
       review_drafts: ${{ vars.SAYAGAKI_REVIEW_DRAFTS == 'true' }}
 ```
 
 Draft review is off by default. Set `SAYAGAKI_REVIEW_DRAFTS=true` to review drafts. Fork pull requests stay skipped. When draft review is off, a draft is reviewed after it is marked ready, if the caller listens for `ready_for_review`.
 
-The composite action is `DataKnifeAI/sayagaki/.github/actions/review@main` when a caller wants the review step inside its own job.
+The composite action is `DataKnifeAI/github-workflows/.github/actions/sayagaki-review@v1` when a caller wants the review step inside its own job. Pin the action to a workflows ref you trust, and set `sayagaki_ref` to a Sayagaki release tag or branch that defines `publish_github_review`. The action checks out that Sayagaki ref into `sayagaki-publisher`, installs Sayagaki from there, and checks out the pull request head separately with `fetch-depth: 0` only to collect the diff. Appraisal JSON goes to the hosted reviewer. The installed CLI comes from the pinned publisher. `github-review` git checks, fetch, and diff run in the pull request checkout (`GITHUB_WORKSPACE`), not in `sayagaki-publisher`. Do not check out GitHub's merge ref before calling the action; a mismatched tree would label the appraisal with `head_sha` while diffing another commit.
 
-The workflow checks out the pull request, posts the diff, and submits a GitHub review. A `comment` verdict with no blocking findings approves the pull request. That approval is a pull request review, and the verdict name `comment` means there is nothing blocking. `request_changes` submits a request-changes review and fails the job. Notes stay on the approval and do not block it. Pass `approve: false` to post a plain pull request comment instead of approving. A failed review payload also posts a plain comment. GitHub must allow Actions to approve pull requests, otherwise the approve call is rejected.
+The reusable workflow in `DataKnifeAI/github-workflows` uses the same composite action: trusted `sayagaki_ref` for the publisher install, pull request head for the diff. Pin the reusable workflow ref (for example `@v1`) on callers; set `sayagaki_ref` to the Sayagaki revision you trust.
+
+If the review image is rolled back after a two-scout failure, the older binary can reuse a stored incomplete same-head block and can treat that failed head as an incremental CLI baseline. Clear or reappraise those `.sayagaki` / hosted state records before trusting a downgraded reader.
+
+Per-head round limits apply on every event, including `synchronize`. Pass `AGAIN=true` only on `workflow_dispatch` (or an explicit manual rerun) when another paid model round is intended. If a job stops after a round-limit response but hosted state already holds the committed appraisal for the same head—for example the HTTP response was lost after the service charged a round—run `sayagaki github-review --replay` (or `GET /v1/review?repository=...&branch=...&base_ref=...&head_sha=...`) to fetch that JSON without requesting a new round. Replay does not repair a missing GitHub review post; it only returns stored state.
+
+The publisher checks that the appraisal `head_sha` matches the event head before submission. It does not retract an older change request if a later run approves the same revision, and delayed jobs can still post out of order. Repositories that gate merge on required checks should treat the job outcome as authoritative, not only the latest GitHub review event.
+
+The workflow checks out the pull request head commit (not GitHub's merge ref), posts that diff with `head_sha` set to the same commit, and submits a GitHub review when the `github-review` step succeeds. A `comment` verdict with no blocking findings approves the pull request. That approval is a pull request review, and the verdict name `comment` means there is nothing blocking. `request_changes` submits a request-changes review and fails the job. Notes stay on the approval and do not block it. Pass `approve: false` to post a plain pull request comment instead of approving. Hosted `verdict: error` appraisals (including store write conflicts) do not run `github-publish`; the job fails without posting a pull request review event. GitHub must allow Actions to approve pull requests, otherwise the approve call is rejected.
 
 ## Spend limits
 
@@ -80,6 +105,6 @@ A model review stops before the call when any of these is already used:
 | Model reviews for one repository in a rolling day | 8 |
 | Diff size sent to the models | 48000 characters |
 
-Gates-only and an empty diff do not spend a model review. A capped hosted review returns HTTP 429. The ledger is stored beside review state, so a restart does not reset the hour or day count.
+Gates-only and an empty diff do not spend a model review. A capped hosted review returns HTTP 429. The ledger is stored beside review state, so a restart does not reset the hour or day count. Spend caps are an operator concern: advisory and hosted GitHub traffic can share one ledger on the review volume, so heavy pre-PR MCP use can consume allowance before pull request reviews run.
 
 Fork pull requests do not receive `SAYAGAKI_API_TOKEN`, so the review job runs only for branches in this repository.

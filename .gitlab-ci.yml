@@ -25,6 +25,9 @@ test-python:
   image: harbor.dataknife.net/dockerhub/library/python:3.12-slim
   tags:
     - kubernetes
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends git
   script:
     - pip install -e ".[dev]"
     - python -m ruff check src tests

@@ -17,10 +17,12 @@ permissions:
 
 jobs:
   review:
-    uses: ./.github/workflows/reusable-review.yml
+    uses: DataKnifeAI/github-workflows/.github/workflows/reusable-sayagaki-review.yml@d7332a8150207cf299b03a00ccbe46ecad1d0321
     secrets:
       SAYAGAKI_API_TOKEN: ${{ secrets.SAYAGAKI_API_TOKEN }}
     with:
       runner: ${{ vars.SAYAGAKI_RUNNER || 'dkai-nprd' }}
-      again: ${{ inputs.again || false }}
+      # Pin the trusted publisher until github-workflows tags a workflows release with sayagaki_ref default.
+      sayagaki_ref: 293704342ec7a253192618f8acd701205853e478
+      again: ${{ github.event_name == 'workflow_dispatch' && inputs.again }}
       review_drafts: ${{ vars.SAYAGAKI_REVIEW_DRAFTS == 'true' }}

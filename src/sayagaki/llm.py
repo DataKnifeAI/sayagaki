@@ -25,13 +25,11 @@ def extract_json(text: str) -> dict[str, Any]:
     if raw.startswith("```"):
         raw = re.sub(r"^```(?:json)?\s*", "", raw)
         raw = re.sub(r"\s*```$", "", raw)
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        match = re.search(r"\{.*\}", raw, flags=re.S)
-        if not match:
-            raise
-        data = json.loads(match.group(0))
+        raw = raw.strip()
+    decoder = json.JSONDecoder()
+    data, end = decoder.raw_decode(raw)
+    if raw[end:].strip():
+        raise ValueError("model response was not one JSON object")
     if not isinstance(data, dict):
         raise ValueError("model response was not a JSON object")
     return data
@@ -71,7 +69,7 @@ class HttpChatClient:
                 response = self._post(url, headers, payload)
             response.raise_for_status()
             body = response.json()
-            content = body["choices"][0]["message"]["content"] or "{}"
+            content = _message_content(body)
             usage = body.get("usage") or {}
             call = ModelCall(
                 role=role,
@@ -95,3 +93,13 @@ class HttpChatClient:
     def _post(self, url: str, headers: dict[str, str], payload: dict[str, Any]) -> httpx.Response:
         with httpx.Client(timeout=self.settings.timeout_s) as client:
             return client.post(url, headers=headers, json=payload)
+
+
+def _message_content(body: dict[str, Any]) -> str:
+    choices = body.get("choices")
+    first = choices[0] if isinstance(choices, list) and choices else None
+    message = first.get("message") if isinstance(first, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("model response content is missing")
+    return content

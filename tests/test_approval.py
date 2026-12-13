@@ -1,4 +1,4 @@
-from sayagaki.approval import review_body, review_event
+from sayagaki.approval import publish_github_review, review_body, review_event
 
 
 def test_clean_appraisal_approves() -> None:
@@ -44,3 +44,59 @@ def test_blocking_finding_requests_changes() -> None:
 
 def test_error_payload_does_not_approve() -> None:
     assert review_event({"error": "model key is not configured"}) is None
+    assert review_event({"verdict": "error", "findings": []}) is None
+    assert (
+        review_event(
+            {
+                "verdict": "error",
+                "findings": [{"blocking": True, "title": "lost write"}],
+            }
+        )
+        is None
+    )
+
+
+def test_publish_binds_commit_id() -> None:
+    payload = {
+        "verdict": "comment",
+        "summary": "clean",
+        "head_sha": "deadbeef0000",
+        "findings": [],
+    }
+    label, posted, kind = publish_github_review(payload)
+    assert label == "APPROVE"
+    assert kind == "review"
+    assert posted["commit_id"] == "deadbeef0000"
+
+
+def test_publish_error_verdict_is_comment_only() -> None:
+    payload = {
+        "verdict": "error",
+        "summary": "Concurrent review changed state; this appraisal was not stored.",
+        "findings": [
+            {
+                "severity": "major",
+                "path": "store.py",
+                "line": 1,
+                "title": "lost write",
+                "blocking": True,
+            }
+        ],
+    }
+    label, posted, kind = publish_github_review(payload)
+    assert label == "comment"
+    assert kind == "comment"
+    assert "event" not in posted
+
+
+def test_publish_skips_stale_head() -> None:
+    payload = {
+        "verdict": "comment",
+        "summary": "clean",
+        "head_sha": "aaa",
+        "findings": [],
+    }
+    label, posted, kind = publish_github_review(payload, pr_head_sha="bbb")
+    assert label == "stale_head"
+    assert kind == "comment"
+    assert "skipped" in posted["body"]

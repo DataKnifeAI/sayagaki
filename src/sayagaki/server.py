@@ -10,13 +10,13 @@ from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from sayagaki.config import Settings, load_settings
 from sayagaki.diff import diff_from_text
 from sayagaki.llm import HttpChatClient
 from sayagaki.report import render_json, render_markdown
-from sayagaki.review import RoundLimit, run_review
+from sayagaki.review import RoundLimit, replay_stored_review, run_review
 from sayagaki.spend import SpendLimit
 
 MAX_BODY = 1_000_000
@@ -46,6 +46,23 @@ def _handler(settings: Settings, state_root: Path, token: str):
             path = urlparse(self.path).path
             if path in {"/healthz", "/readyz"}:
                 self._send(200, {"ok": True})
+                return
+            if path == "/v1/review":
+                if not token:
+                    self._send(503, {"error": "SAYAGAKI_API_TOKEN is not configured"})
+                    return
+                if not _authorized(self.headers.get("Authorization", ""), token):
+                    self._send(401, {"error": "unauthorized"})
+                    return
+                raw_query = parse_qs(urlparse(self.path).query)
+                params = {key: values[0] for key, values in raw_query.items() if values}
+                status, body, content_type = replay_request(settings, state_root, params)
+                data = body.encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
                 return
             self._send(404, {"error": "not found"})
 
@@ -92,6 +109,21 @@ def _handler(settings: Settings, state_root: Path, token: str):
     return Handler
 
 
+def replay_request(
+    settings: Settings, state_root: Path, params: dict[str, str]
+) -> tuple[int, str, str]:
+    payload = {
+        "repository": params.get("repository", "local"),
+        "branch": params.get("branch", "HEAD"),
+        "base_ref": params.get("base_ref", "origin/main"),
+        "head_sha": params.get("head_sha", "unknown"),
+        "diff": "",
+        "replay": True,
+        "json": True,
+    }
+    return review_request(settings, state_root, payload)
+
+
 def _authorized(header: str, token: str) -> bool:
     prefix = "Bearer "
     if not header.startswith(prefix):
@@ -110,6 +142,7 @@ def review_request(
     head_sha = str(payload.get("head_sha") or "unknown").strip() or "unknown"
     gates_only = bool(payload.get("gates_only"))
     again = bool(payload.get("again"))
+    replay = bool(payload.get("replay"))
     as_json = bool(payload.get("json", True))
 
     slug = _SLUG.sub("-", repository).strip("-") or "local"
@@ -124,6 +157,14 @@ def review_request(
         branch=branch,
         max_chars=scoped.max_diff_chars,
     )
+    if replay:
+        appraisal = replay_stored_review(scoped, diff)
+        if appraisal is None:
+            body = json.dumps({"error": "no stored appraisal for this head"}) + "\n"
+            return 404, body, "application/json"
+        if as_json:
+            return 200, render_json(appraisal), "application/json"
+        return 200, render_markdown(appraisal), "text/markdown; charset=utf-8"
     client = None
     if not gates_only:
         if not scoped.api_key:
@@ -146,6 +187,10 @@ def review_request(
     except RuntimeError as exc:
         return 502, json.dumps({"error": str(exc)}) + "\n", "application/json"
 
+    if appraisal.verdict == "error":
+        if as_json:
+            return 409, render_json(appraisal), "application/json"
+        return 409, render_markdown(appraisal), "text/markdown; charset=utf-8"
     if as_json:
         return 200, render_json(appraisal), "application/json"
     return 200, render_markdown(appraisal), "text/markdown; charset=utf-8"
