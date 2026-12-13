@@ -45,7 +45,7 @@ Without a key, `sayagaki review --gates-only` still runs the local gates.
 | Role | Default | When it runs |
 |------|---------|--------------|
 | Scout A | `z-ai/glm-5.3-flash` | Every model review |
-| Scout B | `qwen/qwen3.8-27b` | Every model review, in parallel |
+| Scout B | `qwen/qwen4-35b-a3b` | Every model review, in parallel |
 | Adjudicator | `z-ai/glm-5.3` | Scout disagreement or a major finding |
 
 Override the ids in `sayagaki.toml` or the environment. Point `OPENAI_BASE_URL` at Billet when the GPU host is ready. Local model names replace the OpenRouter ids in the same three roles.
@@ -79,7 +79,7 @@ kubectl apply -k config/default
 
 The first install publishes `library/sayagaki` and `library/sayagaki-operator` before the cluster pull. Later updates are the GitLab pipeline. Provide `sayagaki-openrouter` and `sayagaki-api-token` for this project. The operator does not take those values from another checkout.
 
-Exit codes: `0` clean or notes only, `2` blocking findings, `3` round limit or bad config, `4` model failure.
+Exit codes: `0` clean or notes only, `2` blocking findings, `3` round limit or bad config, `4` model failure. Incomplete scout coverage is a blocking finding, not a clean comment.
 
 ## Configure
 
