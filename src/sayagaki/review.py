@@ -50,7 +50,7 @@ def _adjudication_decision_ok(item: object) -> bool:
     fingerprint = str(item.get("fingerprint") or "").strip()
     if not fingerprint:
         return False
-    return item.get("keep") in (True, False)
+    return isinstance(item.get("keep"), bool)
 
 
 def _adjudication_schema_ok(payload: dict, disputed: list[Finding]) -> bool:
@@ -175,6 +175,32 @@ def _incomplete_coverage(call_a: ModelCall, call_b: ModelCall) -> Finding:
     )
 
 
+def _incomplete_adjudication(judge_call: ModelCall, *, schema_ok: bool) -> Finding:
+    if judge_call.ok and not schema_ok:
+        evidence = "Adjudicator reply missing findings list or incomplete decisions"
+        detail = (
+            "The adjudicator reply was schema-invalid or incomplete for disputed items. "
+            "Incomplete adjudication is not a clean appraisal."
+        )
+    else:
+        evidence = judge_call.error or "unparseable reply"
+        detail = (
+            "The adjudicator reply was missing, failed, or unparseable. "
+            "Incomplete adjudication is not a clean appraisal."
+        )
+    return Finding(
+        path="sayagaki",
+        line=1,
+        severity="major",
+        category="coverage",
+        title="Incomplete adjudication",
+        detail=detail,
+        evidence=evidence[:240],
+        source="gate",
+        blocking=True,
+    )
+
+
 def apply_adjudication(disputed: list[Finding], payload: dict) -> list[Finding]:
     decisions = payload.get("findings") if isinstance(payload, dict) else None
     if not isinstance(decisions, list):
@@ -184,7 +210,7 @@ def apply_adjudication(disputed: list[Finding], payload: dict) -> list[Finding]:
     for decision in decisions:
         if not isinstance(decision, dict) or not decision.get("keep"):
             continue
-        fingerprint = str(decision.get("fingerprint") or "")
+        fingerprint = str(decision.get("fingerprint") or "").strip()
         finding = by_fp.get(fingerprint)
         if finding is None:
             continue
@@ -387,7 +413,7 @@ def run_review(
                         judged = apply_adjudication(disputed, judge_payload)
                         # Confirmed majors stay unless the adjudicator drops them.
                         dropped = {
-                            str(item.get("fingerprint"))
+                            str(item.get("fingerprint") or "").strip()
                             for item in (judge_payload.get("findings") or [])
                             if isinstance(item, dict) and item.get("keep") is False
                         }
@@ -396,6 +422,9 @@ def run_review(
                         ]
                     else:
                         adjudication_ok = False
+                        schema_ok = bool(judge_call.ok) and _adjudication_schema_ok(
+                            judge_payload, disputed
+                        )
                         if judge_call.ok:
                             notes.append(
                                 "Adjudicator reply missing findings list or "
@@ -407,6 +436,9 @@ def run_review(
                             "Adjudication was unavailable, so disputed blocking findings were kept."
                         )
                         judged.extend(disputed)
+                        findings.append(
+                            _incomplete_adjudication(judge_call, schema_ok=schema_ok)
+                        )
                 findings.extend(confirmed)
                 findings.extend(judged)
                 # Non-blocking disputed findings that the adjudicator never saw stay notes.

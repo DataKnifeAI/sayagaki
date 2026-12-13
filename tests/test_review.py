@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from sayagaki.approval import review_event
 from sayagaki.config import Settings
 from sayagaki.diff import ReviewDiff
 from sayagaki.fingerprint import fingerprint_for, stamp
@@ -627,6 +628,261 @@ def test_lost_store_write_returns_error_verdict(
     assert appraisal.verdict == "error"
     assert "not stored" in appraisal.summary
     assert prior_review(load_state(settings.state_path), "work|main") == {}
+
+
+def _disputed_finding(*, severity: str, title: str) -> dict:
+    return {
+        "path": "cart.py",
+        "line": 8,
+        "severity": severity,
+        "category": "correctness",
+        "title": title,
+        "detail": "average divides by item count",
+        "evidence": "total / len(items)",
+    }
+
+
+def _stamped_disputed(*, severity: str, title: str) -> Finding:
+    return stamp(
+        [
+            Finding(
+                path="cart.py",
+                line=8,
+                severity=severity,
+                category="correctness",
+                title=title,
+                detail="",
+            )
+        ]
+    )[0]
+
+
+@pytest.mark.parametrize("keep", [0, 1])
+def test_numeric_keep_is_not_a_valid_adjudication(tmp_path: Path, keep: int) -> None:
+    only_a = _disputed_finding(severity="major", title="Empty cart divides by zero")
+    left = _stamped_disputed(severity="major", title="Empty cart divides by zero")
+    client = FakeClient(
+        {
+            "scout_a": {"findings": [only_a]},
+            "scout_b": {"findings": []},
+            "adjudicator": {
+                "findings": [
+                    {
+                        "fingerprint": left.fingerprint,
+                        "keep": keep,
+                        "severity": "major",
+                        "detail": "division is unguarded",
+                    }
+                ]
+            },
+        }
+    )
+    appraisal = run_review(
+        _settings(tmp_path),
+        _diff(tmp_path),
+        client,
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert appraisal.verdict == "request_changes"
+    assert any(item.fingerprint == left.fingerprint for item in appraisal.findings)
+    assert any(
+        item.title == "Incomplete adjudication" and item.blocking for item in appraisal.findings
+    )
+    review = prior_review(load_state(_settings(tmp_path).state_path), "work|main")
+    assert review.get("coverage_complete") is False
+    assert review_event(appraisal.to_dict()) != "APPROVE"
+
+
+def test_boolean_keep_true_and_false_are_preserved(tmp_path: Path) -> None:
+    only_a = _disputed_finding(severity="major", title="Empty cart divides by zero")
+    left = _stamped_disputed(severity="major", title="Empty cart divides by zero")
+    keep_true = FakeClient(
+        {
+            "scout_a": {"findings": [only_a]},
+            "scout_b": {"findings": []},
+            "adjudicator": {
+                "findings": [
+                    {
+                        "fingerprint": left.fingerprint,
+                        "keep": True,
+                        "severity": "major",
+                        "detail": "division is unguarded",
+                    }
+                ]
+            },
+        }
+    )
+    kept = run_review(
+        _settings(tmp_path),
+        _diff(tmp_path),
+        keep_true,
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert kept.verdict == "request_changes"
+    assert any(
+        item.fingerprint == left.fingerprint and item.source == "adjudicator"
+        for item in kept.findings
+    )
+    assert prior_review(load_state(_settings(tmp_path).state_path), "work|main").get(
+        "coverage_complete"
+    ) is True
+
+    drop_path = tmp_path / "drop"
+    drop_path.mkdir()
+    keep_false = FakeClient(
+        {
+            "scout_a": {"findings": [only_a]},
+            "scout_b": {"findings": []},
+            "adjudicator": {
+                "findings": [
+                    {
+                        "fingerprint": left.fingerprint,
+                        "keep": False,
+                        "severity": "major",
+                        "detail": "not shown by the diff",
+                    }
+                ]
+            },
+        }
+    )
+    dropped = run_review(
+        _settings(drop_path),
+        _diff(drop_path),
+        keep_false,
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert dropped.verdict == "comment"
+    assert not any(item.fingerprint == left.fingerprint for item in dropped.findings)
+    assert prior_review(load_state(_settings(drop_path).state_path), "work|main").get(
+        "coverage_complete"
+    ) is True
+
+
+def test_padded_adjudicator_fingerprint_keeps_disputed_major(tmp_path: Path) -> None:
+    only_a = _disputed_finding(severity="major", title="Empty cart divides by zero")
+    left = _stamped_disputed(severity="major", title="Empty cart divides by zero")
+    client = FakeClient(
+        {
+            "scout_a": {"findings": [only_a]},
+            "scout_b": {"findings": []},
+            "adjudicator": {
+                "findings": [
+                    {
+                        "fingerprint": f" {left.fingerprint} ",
+                        "keep": True,
+                        "severity": "major",
+                        "detail": "division is unguarded",
+                    }
+                ]
+            },
+        }
+    )
+    appraisal = run_review(
+        _settings(tmp_path),
+        _diff(tmp_path),
+        client,
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert appraisal.verdict == "request_changes"
+    assert any(
+        item.fingerprint == left.fingerprint and item.blocking for item in appraisal.findings
+    )
+    assert prior_review(load_state(_settings(tmp_path).state_path), "work|main").get(
+        "coverage_complete"
+    ) is True
+    assert review_event(appraisal.to_dict()) == "REQUEST_CHANGES"
+
+
+def test_padded_keep_false_drops_confirmed_major(tmp_path: Path) -> None:
+    bug = {
+        "path": "cart.py",
+        "line": 12,
+        "severity": "major",
+        "category": "correctness",
+        "title": "Total ignores tax",
+        "detail": "checkout total omits tax",
+        "evidence": "return subtotal",
+    }
+    confirmed = stamp(
+        [
+            Finding(
+                path="cart.py",
+                line=12,
+                severity="major",
+                category="correctness",
+                title="Total ignores tax",
+                detail="",
+            )
+        ]
+    )[0]
+    client = FakeClient(
+        {
+            "scout_a": {"findings": [bug]},
+            "scout_b": {"findings": [bug]},
+            "adjudicator": {
+                "findings": [
+                    {
+                        "fingerprint": f" {confirmed.fingerprint} ",
+                        "keep": False,
+                        "severity": "major",
+                        "detail": "not shown by the diff",
+                    }
+                ]
+            },
+        }
+    )
+    appraisal = run_review(
+        _settings(tmp_path),
+        _diff(tmp_path),
+        client,
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert not any(item.fingerprint == confirmed.fingerprint for item in appraisal.findings)
+    assert appraisal.verdict == "comment"
+
+
+def test_invalid_adjudicator_on_disputed_minor_does_not_approve(tmp_path: Path) -> None:
+    only_a = _disputed_finding(severity="minor", title="Empty cart divides by zero")
+    left = _stamped_disputed(severity="minor", title="Empty cart divides by zero")
+
+    class InvalidJudge:
+        def complete(self, *, role: str, model: str, system: str, user: str):
+            if role == "adjudicator":
+                return {"findings": []}, ModelCall(role=role, model=model, ok=True, latency_ms=5)
+            if role == "scout_a":
+                return {"findings": [only_a]}, ModelCall(
+                    role=role, model=model, ok=True, latency_ms=5
+                )
+            return {"findings": []}, ModelCall(role=role, model=model, ok=True, latency_ms=5)
+
+    appraisal = run_review(
+        _settings(tmp_path),
+        _diff(tmp_path),
+        InvalidJudge(),
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert appraisal.verdict == "request_changes"
+    assert any(item.fingerprint == left.fingerprint for item in appraisal.findings)
+    gate = next(item for item in appraisal.findings if item.title == "Incomplete adjudication")
+    assert gate.blocking
+    assert gate.detail
+    assert gate.title != "Incomplete scout coverage"
+    assert not any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
+    assert review_event(appraisal.to_dict()) != "APPROVE"
+    review = prior_review(load_state(_settings(tmp_path).state_path), "work|main")
+    assert review.get("coverage_complete") is False
 
 
 def test_merge_marks_consensus() -> None:
