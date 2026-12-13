@@ -30,6 +30,8 @@ class Settings:
     repo: Path
     state_dir: Path | None = None
     spend_dir: Path | None = None
+    spend_repository: str | None = None
+    spend_channel: str = "local"
     max_reviews_per_hour: int = 6
     max_reviews_per_repo_per_day: int = 8
 

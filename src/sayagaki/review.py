@@ -327,13 +327,14 @@ def run_review(
             notes.append("The diff is empty.")
             covered = True
         else:
-            repository = settings.repo.name
+            repository = settings.spend_repository or settings.repo.name
             blocked = admit_review(
                 settings.spend_path,
                 repository=repository,
                 head_sha=diff.head_sha,
                 hour_limit=settings.max_reviews_per_hour,
                 day_limit=settings.max_reviews_per_repo_per_day,
+                channel=settings.spend_channel,
             )
             if blocked:
                 raise SpendLimit(blocked)

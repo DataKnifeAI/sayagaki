@@ -58,6 +58,30 @@ def test_repo_day_cap_does_not_block_another_repo(tmp_path: Path) -> None:
     )
 
 
+def test_advisory_channel_does_not_consume_github_hourly_cap(tmp_path: Path) -> None:
+    ledger = tmp_path / "spend.json"
+    now = datetime(2026, 12, 12, 16, 0, tzinfo=UTC)
+    for index in range(6):
+        record_review(
+            ledger,
+            repository="DataKnifeAI/sayagaki",
+            head_sha=f"adv{index}",
+            channel="advisory",
+            now=now - timedelta(minutes=index),
+        )
+    assert (
+        spend_blocked(
+            ledger,
+            repository="DataKnifeAI/sayagaki",
+            hour_limit=6,
+            day_limit=8,
+            channel="github",
+            now=now,
+        )
+        is None
+    )
+
+
 def test_admit_review_serializes_concurrent_charges(tmp_path: Path) -> None:
     ledger = tmp_path / "spend.json"
     now = datetime(2026, 12, 12, 16, 0, tzinfo=UTC)

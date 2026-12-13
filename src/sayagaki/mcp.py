@@ -16,6 +16,7 @@ import httpx
 from sayagaki import __version__
 from sayagaki.config import Settings, apply_project_env, load_settings, project_loaded_key
 from sayagaki.diff import GitError, collect_diff, diff_from_text, find_repo, git
+from sayagaki.gates import has_verify_target
 from sayagaki.llm import HttpChatClient
 from sayagaki.report import render_json
 from sayagaki.review import RoundLimit, run_review
@@ -371,7 +372,7 @@ def _local_repo(
     again: bool,
     full: bool,
 ) -> ReviewOutcome:
-    run_gate = bool(verify)
+    run_gate = bool(verify or (has_verify_target(repo) and not gates_only))
     previous_head = None
     if not full:
         state = load_state(settings.state_path)

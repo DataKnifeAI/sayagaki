@@ -176,7 +176,15 @@ def review_request(
         body = json.dumps({"error": "repository identity is not allowed"}) + "\n"
         return 400, body, "application/json"
     repo_state.mkdir(parents=True, exist_ok=True)
-    scoped = replace(settings, repo=repo_state, state_dir=repo_state, spend_dir=state_root)
+    spend_channel = "advisory" if advisory else "github"
+    scoped = replace(
+        settings,
+        repo=repo_state,
+        state_dir=repo_state,
+        spend_dir=state_root,
+        spend_repository=repository,
+        spend_channel=spend_channel,
+    )
     client_truncated = bool(payload.get("client_truncated"))
     reviewed_chars, reviewed_error = _reviewed_chars(payload.get("reviewed_chars"))
     if reviewed_error:
@@ -190,6 +198,14 @@ def review_request(
         branch=branch,
         max_chars=scoped.max_diff_chars,
     )
+    if replay:
+        appraisal = replay_stored_review(scoped, diff)
+        if appraisal is None:
+            body = json.dumps({"error": "no stored appraisal for this head"}) + "\n"
+            return 404, body, "application/json"
+        if as_json:
+            return 200, render_json(appraisal), "application/json"
+        return 200, render_markdown(appraisal), "text/markdown; charset=utf-8"
     if (client_truncated or reviewed_chars) and not diff.truncated:
         diff = replace(diff, truncated=True)
     if replay:

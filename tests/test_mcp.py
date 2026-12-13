@@ -436,17 +436,14 @@ def test_gates_only_stays_local_when_hosted_is_configured(tmp_path: Path, monkey
     assert urls == []
 
 
-def test_mcp_verify_is_opt_in(tmp_path: Path, monkeypatch) -> None:
+def test_mcp_review_local_runs_verify_gate_by_default(tmp_path: Path, monkeypatch) -> None:
     _clear_hosted(monkeypatch)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     monkeypatch.setattr("sayagaki.mcp.HttpChatClient", _EmptyClient)
     repo = _init_repo(tmp_path)
     (repo / "app.py").write_text("print('ok')\nprint('done')\n", encoding="utf-8")
     (repo / "Makefile").write_text("verify:\n\tfalse\n", encoding="utf-8")
-    skipped = review_local(repo=str(repo), base="HEAD", gates_only=False)
-    assert skipped.ok is True
-    assert skipped.payload["verdict"] == "comment"
-    ran = review_local(repo=str(repo), base="HEAD", gates_only=False, verify=True, again=True)
+    ran = review_local(repo=str(repo), base="HEAD", gates_only=False)
     assert ran.ok is True
     assert ran.payload["verdict"] == "request_changes"
     titles = [item.get("title") for item in ran.payload.get("findings") or []]
