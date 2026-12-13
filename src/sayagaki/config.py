@@ -7,7 +7,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_SCOUT_A = "z-ai/glm-5.3-flash"
@@ -29,6 +29,9 @@ class Settings:
     max_rounds: int
     repo: Path
     state_dir: Path | None = None
+    spend_dir: Path | None = None
+    spend_repository: str | None = None
+    spend_channel: str = "local"
     max_reviews_per_hour: int = 6
     max_reviews_per_repo_per_day: int = 8
 
@@ -40,10 +43,54 @@ class Settings:
 
     @property
     def spend_path(self) -> Path:
+        if self.spend_dir is not None:
+            return self.spend_dir / "spend.json"
         if self.state_dir is not None:
+            parts = self.state_dir.parts
+            if "__advisory__" in parts:
+                root = Path(*parts[: parts.index("__advisory__")])
+                return root / "spend.json"
             # Hosted reviews keep one ledger beside the per-repository state dirs.
             return self.state_dir.parent / "spend.json"
         return self.repo / ".sayagaki" / "spend.json"
+
+
+_DOTENV_KEYS: set[str] = set()
+
+
+def apply_project_env(repo: Path) -> None:
+    """Load this project's .env without keeping a previous project's values."""
+    for key in list(_DOTENV_KEYS):
+        os.environ.pop(key, None)
+    _DOTENV_KEYS.clear()
+    path = repo / ".env"
+    if not path.is_file():
+        return
+    raw = dotenv_values(path, interpolate=False)
+    launch_kept: set[str] = set()
+    blank_for_dotenv: list[str] = []
+    for key, value in raw.items():
+        if not key or value is None:
+            continue
+        current = os.environ.get(key)
+        if current is not None and str(current).strip():
+            launch_kept.add(key)
+        elif key in os.environ and not str(current or "").strip():
+            blank_for_dotenv.append(key)
+    for key in blank_for_dotenv:
+        if key not in launch_kept:
+            os.environ.pop(key, None)
+    # load_dotenv(override=False) expands references against launch values.
+    load_dotenv(path, override=False)
+    for key, value in raw.items():
+        if not key or value is None or key in launch_kept:
+            continue
+        if key in os.environ:
+            _DOTENV_KEYS.add(key)
+
+
+def project_loaded_key(name: str) -> bool:
+    return name in _DOTENV_KEYS
 
 
 def _toml(repo: Path) -> dict:
@@ -56,8 +103,7 @@ def _toml(repo: Path) -> dict:
 
 
 def load_settings(repo: Path) -> Settings:
-    load_dotenv(repo / ".env")
-    load_dotenv()
+    apply_project_env(repo)
     file_cfg = _toml(repo)
     models = file_cfg.get("models") if isinstance(file_cfg.get("models"), dict) else {}
     review = file_cfg.get("review") if isinstance(file_cfg.get("review"), dict) else {}

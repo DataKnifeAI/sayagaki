@@ -23,7 +23,7 @@ A review engine for the [DataKnifeAI](https://github.com/DataKnifeAI) fleet. It 
 5. Call the adjudicator only when the scouts split or a finding is major.
 6. Keep settled fingerprints closed unless that file changed again.
 7. Request changes only for confirmed defects. Style notes stay notes.
-8. Stop after two rounds unless `--again` is passed.
+8. Stop after two model rounds on the same head unless `--again` is passed. A new commit on the branch starts a new head and can review again.
 
 ## Quick start
 
@@ -39,6 +39,17 @@ sayagaki review --verify
 ```
 
 Without a key, `sayagaki review --gates-only` still runs the local gates.
+
+## Pre-GitHub review
+
+An agent can ask for a Sayagaki appraisal before a pull request exists. The skill is `skills/sayagaki/SKILL.md`. Cursor also loads it from `.cursor/skills/sayagaki/`.
+
+```bash
+sayagaki review --json
+sayagaki mcp
+```
+
+MCP tools are `review_local` and `review_diff`. When `SAYAGAKI_URL` and `SAYAGAKI_API_TOKEN` are set for this project, those tools call the hosted `POST /v1/review`. When they are not set, the tools use the local review engine. Opening or commenting on a pull request is not required. Hosted review does not run `make verify`.
 
 ## Models
 
@@ -63,6 +74,7 @@ Effort stays `low` unless a role overrides it. GLM defaults to maximum effort, s
 | `sayagaki review --again` | Allow a round after the two-round stop |
 | `sayagaki status` | Show stored rounds and open fingerprints |
 | `sayagaki serve` | Host `POST /v1/review` for cluster runners |
+| `sayagaki mcp` | Serve `review_local` and `review_diff` over MCP stdio |
 
 ## Cluster and runners
 
@@ -94,6 +106,8 @@ Exit codes: `0` clean or notes only, `2` blocking findings, `3` round limit or b
 | `SAYAGAKI_MAX_ROUNDS` | Model rounds on one branch, default `2` |
 | `SAYAGAKI_MAX_REVIEWS_PER_HOUR` | Model reviews in a rolling hour, default `6` |
 | `SAYAGAKI_MAX_REVIEWS_PER_REPO_PER_DAY` | Model reviews for one repository in a rolling day, default `8` |
+| `SAYAGAKI_URL` | Hosted review base URL for MCP pre-GitHub appraisals |
+| `SAYAGAKI_API_TOKEN` | Bearer token for the hosted review API |
 
 Other repositories attach with the reusable workflow in [docs/RUNNERS.md](docs/RUNNERS.md). Draft review is off unless `SAYAGAKI_REVIEW_DRAFTS` is `true`. A clean appraisal approves the pull request. Blocking findings request changes. Notes stay in the approval body and do not block it.
 

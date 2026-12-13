@@ -8,3 +8,4 @@ Sayagaki reviews diffs. Keep changes verify-first.
 - Blocking findings are defects. Style notes stay notes.
 - Do not commit `.env`, API keys, or `.sayagaki/` review state.
 - The operator waits for Secrets the user provides for this project. Do not copy a model key or runner token from another checkout.
+- Before a pull request exists, appraise the local diff with the Sayagaki skill, `sayagaki mcp`, or `sayagaki review --json`. Do not open a pull request just to get that review.

@@ -1,10 +1,11 @@
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from sayagaki.approval import review_event
 from sayagaki.config import Settings
-from sayagaki.diff import ReviewDiff
+from sayagaki.diff import ReviewDiff, collect_diff
 from sayagaki.fingerprint import fingerprint_for, stamp
 from sayagaki.models import Finding, ModelCall
 from sayagaki.review import RoundLimit, merge_scouts, replay_stored_review, run_review
@@ -141,19 +142,30 @@ def test_disputed_finding_needs_adjudicator(tmp_path: Path) -> None:
     assert appraisal.findings[0].source == "adjudicator"
 
 
-def test_round_limit(tmp_path: Path) -> None:
+def test_round_limit_on_same_head(tmp_path: Path) -> None:
     client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
     settings = _settings(tmp_path)
     diff = _diff(tmp_path)
     run_review(settings, diff, client, verify=False, gates_only=False, again=False)
-    diff.head_sha = "ccc"
+    diff.text = f"{diff.text}\n"
     run_review(settings, diff, client, verify=False, gates_only=False, again=False)
-    diff.head_sha = "ddd"
+    diff.text = f"{diff.text}\n"
     try:
         run_review(settings, diff, client, verify=False, gates_only=False, again=False)
     except RoundLimit:
         return
-    raise AssertionError("third round should stop")
+    raise AssertionError("third model round on the same head should stop")
+
+
+def test_new_head_does_not_hit_round_limit(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    diff.text = f"{diff.text}\n"
+    run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    diff.head_sha = "ccc"
+    run_review(settings, diff, client, verify=False, gates_only=False, again=False)
 
 
 def test_replay_rejects_legacy_clean_without_coverage(tmp_path: Path) -> None:
@@ -205,6 +217,7 @@ def test_replay_truncated_legacy_store_falls_back_to_diff(tmp_path: Path) -> Non
                     "verdict": "comment",
                     "summary": "No defects found in this appraisal.",
                     "coverage_complete": True,
+                    "snapshot_hash": "legacy",
                 }
             }
         },
@@ -212,6 +225,7 @@ def test_replay_truncated_legacy_store_falls_back_to_diff(tmp_path: Path) -> Non
     replayed = replay_stored_review(settings, diff)
     assert replayed is not None
     assert replayed.truncated is True
+
 
 
 def test_replay_stored_review_returns_committed_head(tmp_path: Path) -> None:
@@ -237,6 +251,143 @@ def test_same_head_skips_a_second_model_review(tmp_path: Path) -> None:
     assert sorted(client.roles) == ["scout_a", "scout_b"]
     assert len(client.roles) == 2
     assert "already reviewed" in second.notes[0] or "Same head" in second.notes[0]
+
+
+def test_same_head_with_changed_content_is_reviewed_again(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    diff.text = "+ return total + tax\n"
+    second = run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    assert second.round == 2
+    assert client.roles == ["scout_a", "scout_b", "scout_a", "scout_b"]
+
+
+def test_verified_appraisal_is_reused_without_verify(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    run_review(settings, diff, client, verify=True, gates_only=False, again=False)
+    roles_after_verify = list(client.roles)
+    second = run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    assert second.round == 1
+    assert client.roles == roles_after_verify
+    assert "already reviewed" in second.notes[0] or "Same head" in second.notes[0]
+
+
+def test_truncated_review_is_redone_when_diff_limit_grows(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    first = _diff(tmp_path)
+    first.text = "A" * 20 + "\n\n[sayagaki: diff truncated]\n"
+    first.truncated = True
+    first.snapshot_hash = "full-same"
+    run_review(settings, first, client, verify=False, gates_only=False, again=False)
+    second = _diff(tmp_path)
+    second.text = "A" * 20
+    second.truncated = False
+    second.snapshot_hash = "full-same"
+    appraisal = run_review(settings, second, client, verify=False, gates_only=False, again=False)
+    assert appraisal.round == 2
+    assert client.roles == ["scout_a", "scout_b", "scout_a", "scout_b"]
+
+
+def test_unverified_appraisal_is_not_reused_for_verify(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    (tmp_path / "Makefile").write_text("verify:\n\tfalse\n", encoding="utf-8")
+    second = run_review(settings, diff, client, verify=True, gates_only=False, again=False)
+    assert second.verdict == "request_changes"
+    assert any(item.title == "make verify failed" for item in second.findings)
+
+
+def test_legacy_state_without_hash_reuses_unchanged_head(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    run_review(settings, diff, client, verify=False, gates_only=False, again=True)
+    state = load_state(settings.state_path)
+    item = state["reviews"]["work|main"]
+    item.pop("content_hash", None)
+    item.pop("snapshot_hash", None)
+    save_state(settings.state_path, state)
+    cached = run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    assert cached.round == 2
+    assert client.roles == ["scout_a", "scout_b", "scout_a", "scout_b"]
+
+
+def test_truncated_prefix_does_not_reuse_same_snapshot_different_text(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    first = _diff(tmp_path)
+    first.text = "A" * 20
+    first.truncated = True
+    first.snapshot_hash = "full-same"
+    run_review(settings, first, client, verify=False, gates_only=False, again=False)
+    second = _diff(tmp_path)
+    second.text = "B" * 20
+    second.truncated = True
+    second.snapshot_hash = "full-same"
+    appraisal = run_review(settings, second, client, verify=False, gates_only=False, again=False)
+    assert appraisal.round == 2
+    assert client.roles == ["scout_a", "scout_b", "scout_a", "scout_b"]
+
+
+def test_truncated_prefix_does_not_reuse_different_full_diff(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    first = _diff(tmp_path)
+    first.text = "A" * 20
+    first.truncated = True
+    first.snapshot_hash = "full-one"
+    run_review(settings, first, client, verify=False, gates_only=False, again=False)
+    second = _diff(tmp_path)
+    second.text = "A" * 20
+    second.truncated = True
+    second.snapshot_hash = "full-two"
+    appraisal = run_review(settings, second, client, verify=False, gates_only=False, again=False)
+    assert appraisal.round == 2
+    assert client.roles == ["scout_a", "scout_b", "scout_a", "scout_b"]
+
+
+def test_repeat_after_incremental_review_reuses_snapshot(tmp_path: Path) -> None:
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git("init", "-b", "main")
+    git("config", "user.email", "dev@example.com")
+    git("config", "user.name", "Dev")
+    (tmp_path / "app.py").write_text("print('one')\n", encoding="utf-8")
+    git("add", "app.py")
+    git("commit", "-m", "init")
+    init_sha = subprocess.run(
+        ["git", "-C", str(tmp_path), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    (tmp_path / "app.py").write_text("print('two')\n", encoding="utf-8")
+    git("add", "app.py")
+    git("commit", "-m", "two")
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    first = collect_diff(tmp_path, base=init_sha)
+    run_review(settings, first, client, verify=False, gates_only=False, again=False)
+    (tmp_path / "app.py").write_text("print('three')\n", encoding="utf-8")
+    git("add", "app.py")
+    git("commit", "-m", "three")
+    incremental = collect_diff(tmp_path, base=init_sha, since=first.head_sha)
+    assert incremental.incremental is True
+    run_review(settings, incremental, client, verify=False, gates_only=False, again=False)
+    repeat = collect_diff(tmp_path, base=init_sha, since=incremental.head_sha)
+    assert repeat.incremental is False
+    cached = run_review(settings, repeat, client, verify=False, gates_only=False, again=False)
+    assert cached.round == 1
+    assert client.roles == ["scout_a", "scout_b", "scout_a", "scout_b"]
 
 
 def test_incomplete_same_head_is_appraised_again(tmp_path: Path) -> None:
@@ -849,6 +1000,114 @@ def test_padded_keep_false_drops_confirmed_major(tmp_path: Path) -> None:
     )
     assert not any(item.fingerprint == confirmed.fingerprint for item in appraisal.findings)
     assert appraisal.verdict == "comment"
+
+
+@pytest.mark.parametrize("keep", [0, 1])
+def test_numeric_keep_on_confirmed_major_is_incomplete_adjudication(
+    tmp_path: Path, keep: int
+) -> None:
+    bug = {
+        "path": "cart.py",
+        "line": 12,
+        "severity": "major",
+        "category": "correctness",
+        "title": "Total ignores tax",
+        "detail": "checkout total omits tax",
+        "evidence": "return subtotal",
+    }
+    confirmed = stamp(
+        [
+            Finding(
+                path="cart.py",
+                line=12,
+                severity="major",
+                category="correctness",
+                title="Total ignores tax",
+                detail="",
+            )
+        ]
+    )[0]
+    client = FakeClient(
+        {
+            "scout_a": {"findings": [bug]},
+            "scout_b": {"findings": [bug]},
+            "adjudicator": {
+                "findings": [
+                    {
+                        "fingerprint": confirmed.fingerprint,
+                        "keep": keep,
+                        "severity": "major",
+                        "detail": "division is unguarded",
+                    }
+                ]
+            },
+        }
+    )
+    appraisal = run_review(
+        _settings(tmp_path),
+        _diff(tmp_path),
+        client,
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert appraisal.verdict == "request_changes"
+    assert any(
+        item.fingerprint == confirmed.fingerprint and item.blocking for item in appraisal.findings
+    )
+    assert any(
+        item.title == "Incomplete adjudication" and item.blocking for item in appraisal.findings
+    )
+    review = prior_review(load_state(_settings(tmp_path).state_path), "work|main")
+    assert review.get("coverage_complete") is False
+    assert review_event(appraisal.to_dict()) != "APPROVE"
+
+
+def test_missing_adjudicator_findings_on_confirmed_major_is_incomplete(
+    tmp_path: Path,
+) -> None:
+    bug = {
+        "path": "cart.py",
+        "line": 12,
+        "severity": "major",
+        "category": "correctness",
+        "title": "Total ignores tax",
+        "detail": "checkout total omits tax",
+        "evidence": "return subtotal",
+    }
+    confirmed = stamp(
+        [
+            Finding(
+                path="cart.py",
+                line=12,
+                severity="major",
+                category="correctness",
+                title="Total ignores tax",
+                detail="",
+            )
+        ]
+    )[0]
+
+    class MissingFindings:
+        def complete(self, *, role: str, model: str, system: str, user: str):
+            if role == "adjudicator":
+                return {}, ModelCall(role=role, model=model, ok=True, latency_ms=5)
+            return {"findings": [bug]}, ModelCall(role=role, model=model, ok=True, latency_ms=5)
+
+    appraisal = run_review(
+        _settings(tmp_path),
+        _diff(tmp_path),
+        MissingFindings(),
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert appraisal.verdict == "request_changes"
+    assert any(item.fingerprint == confirmed.fingerprint for item in appraisal.findings)
+    gate = next(item for item in appraisal.findings if item.title == "Incomplete adjudication")
+    assert gate.blocking
+    review = prior_review(load_state(_settings(tmp_path).state_path), "work|main")
+    assert review.get("coverage_complete") is False
 
 
 def test_invalid_adjudicator_on_disputed_minor_does_not_approve(tmp_path: Path) -> None:

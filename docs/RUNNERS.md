@@ -14,7 +14,7 @@ Review runs through three entry points; they share one engine and appraisal cont
 
 For development, run `sayagaki review` in the repo you are changing. In CI, workflows in [DataKnifeAI/github-workflows](https://github.com/DataKnifeAI/github-workflows) only check out git, install a **pinned** Sayagaki ref for trusted `github-publish` helpers, set `SAYAGAKI_URL` / `SAYAGAKI_API_TOKEN`, and invoke CLI subcommands (`github-review` → hosted API, `github-publish` → GitHub REST). They do not embed review, diff, or model logic in YAML.
 
-**Migration:** Consumer repositories should call `DataKnifeAI/github-workflows` reusable workflows and composite actions—not copies under `sayagaki/.github/workflows` or `sayagaki/.github/actions`. This repository keeps `sayagaki/.github/workflows/review.yml` as a dogfood caller that pins immutable workflow and `sayagaki_ref` SHAs.
+**Migration:** Consumer repositories should call `DataKnifeAI/github-workflows` reusable workflows and composite actions—not copies under `sayagaki/.github/workflows` or `sayagaki/.github/actions`. This repository keeps `sayagaki/.github/workflows/review.yml` as a dogfood caller that pins immutable workflow and `sayagaki_ref` SHAs. Callers that still point at removed Sayagaki workflow paths on `main` must repoint or pin an older revision.
 
 ## Cluster
 
@@ -93,18 +93,20 @@ The publisher checks that the appraisal `head_sha` matches the event head before
 
 The workflow checks out the pull request head commit (not GitHub's merge ref), posts that diff with `head_sha` set to the same commit, and submits a GitHub review when the `github-review` step succeeds. A `comment` verdict with no blocking findings approves the pull request. That approval is a pull request review, and the verdict name `comment` means there is nothing blocking. `request_changes` submits a request-changes review and fails the job. Notes stay on the approval and do not block it. Pass `approve: false` to post a plain pull request comment instead of approving. Hosted `verdict: error` appraisals (including store write conflicts) do not run `github-publish`; the job fails without posting a pull request review event. GitHub must allow Actions to approve pull requests, otherwise the approve call is rejected.
 
+Do not create a hosted state directory whose slug is `_sayagaki-ledger` or `__advisory__`; those names are reserved beside per-repository state. The shared spend ledger uses `_sayagaki-ledger.lock` at the review volume root (not a repository slug).
+
 ## Spend limits
 
 A model review stops before the call when any of these is already used:
 
 | Limit | Default |
 |-------|---------|
-| Rounds on one branch | 2, unless `--again` |
+| Rounds on one branch head | 2, unless `--again` |
 | Same head reviewed again | skipped, no model call |
 | Model reviews in a rolling hour | 6 |
 | Model reviews for one repository in a rolling day | 8 |
 | Diff size sent to the models | 48000 characters |
 
-Gates-only and an empty diff do not spend a model review. A capped hosted review returns HTTP 429. The ledger is stored beside review state, so a restart does not reset the hour or day count. Spend caps are an operator concern: advisory and hosted GitHub traffic can share one ledger on the review volume, so heavy pre-PR MCP use can consume allowance before pull request reviews run.
+Gates-only and an empty diff do not spend a model review. A capped hosted review returns HTTP 429. The ledger is stored at the review volume root; hourly and daily buckets are tracked separately for `github` and `advisory` channels so pre-PR MCP traffic does not consume GitHub pull request allowance. Daily per-repository caps use the API `repository` string (for example `DataKnifeAI/sayagaki`), not the state-directory leaf name.
 
 Fork pull requests do not receive `SAYAGAKI_API_TOKEN`, so the review job runs only for branches in this repository.

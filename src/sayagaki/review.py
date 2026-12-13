@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 
 from sayagaki.config import Settings
-from sayagaki.diff import ReviewDiff
+from sayagaki.diff import ReviewDiff, snapshot_digest
 from sayagaki.fingerprint import normalize_title, stamp
 from sayagaki.gates import run_verify, scan_secrets
 from sayagaki.llm import ChatClient
 from sayagaki.models import BLOCKING, Appraisal, Finding, ModelCall
 from sayagaki.prompts import ADJUDICATOR_SYSTEM, SCOUT_SYSTEM, adjudicator_user, scout_user
-from sayagaki.spend import SpendLimit, record_review, spend_blocked
+from sayagaki.spend import SpendLimit, admit_review
 from sayagaki.store import (
     carry_forward_open,
     coverage_complete,
@@ -54,8 +55,6 @@ def _adjudication_decision_ok(item: object) -> bool:
 
 
 def _adjudication_schema_ok(payload: dict, disputed: list[Finding]) -> bool:
-    if not disputed:
-        return True
     if not isinstance(payload, dict):
         return False
     items = payload.get("findings")
@@ -63,6 +62,8 @@ def _adjudication_schema_ok(payload: dict, disputed: list[Finding]) -> bool:
         return False
     if not all(_adjudication_decision_ok(item) for item in items):
         return False
+    if not disputed:
+        return True
     decided = {
         str(item.get("fingerprint") or "").strip()
         for item in items
@@ -259,6 +260,8 @@ def replay_stored_review(settings: Settings, diff: ReviewDiff) -> Appraisal | No
         )
         if verdict == "comment" and not has_blocking:
             return None
+    if not _stored_replay_is_trustworthy(previous):
+        return None
     appraisal = _cached_appraisal(previous, diff)
     notes = list(appraisal.notes)
     notes.insert(0, "Replayed the stored appraisal for this head.")
@@ -289,14 +292,16 @@ def run_review(
     state = load_state(settings.state_path)
     key = review_key(diff.branch, diff.base_ref)
     previous = prior_review(state, key)
-    rounds_done = int(previous.get("rounds") or 0)
+    head_matches = bool(diff.head_sha) and previous.get("last_head") == diff.head_sha
+    rounds_done = int(previous.get("rounds") or 0) if head_matches else 0
+    content_hash = hashlib.sha256(diff.text.encode("utf-8")).hexdigest()
+    snapshot_hash = diff.snapshot_hash or snapshot_digest(diff.text)
     if (
         not gates_only
         and not again
-        and diff.head_sha
-        and previous.get("last_head") == diff.head_sha
         and rounds_done > 0
         and coverage_complete(previous)
+        and _cached_snapshot_matches(previous, diff, snapshot_hash, verify=verify)
     ):
         return _cached_appraisal(previous, diff)
 
@@ -324,20 +329,17 @@ def run_review(
             notes.append("The diff is empty.")
             covered = True
         else:
-            repository = settings.repo.name
-            blocked = spend_blocked(
-                settings.spend_path,
-                repository=repository,
-                hour_limit=settings.max_reviews_per_hour,
-                day_limit=settings.max_reviews_per_repo_per_day,
-            )
-            if blocked:
-                raise SpendLimit(blocked)
-            record_review(
+            repository = settings.spend_repository or settings.repo.name
+            blocked = admit_review(
                 settings.spend_path,
                 repository=repository,
                 head_sha=diff.head_sha,
+                hour_limit=settings.max_reviews_per_hour,
+                day_limit=settings.max_reviews_per_repo_per_day,
+                channel=settings.spend_channel,
             )
+            if blocked:
+                raise SpendLimit(blocked)
             open_findings = previous.get("findings") or []
             user = scout_user(diff.text, incremental=diff.incremental, open_findings=open_findings)
             with ThreadPoolExecutor(max_workers=2) as pool:
@@ -479,6 +481,10 @@ def run_review(
             summary=summary,
             coverage_complete=covered,
             truncated=diff.truncated,
+            content_hash=content_hash,
+            snapshot_hash=snapshot_hash,
+            verified=verify,
+            reviewed_chars=len(diff.text),
         )
         if save_review_record(
             settings.state_path,
@@ -510,6 +516,47 @@ def run_review(
         branch=diff.branch,
         notes=notes,
     )
+
+
+def _stored_replay_is_trustworthy(previous: dict) -> bool:
+    verdict = str(previous.get("verdict") or "")
+    has_blocking = any(
+        isinstance(item, dict) and item.get("blocking")
+        for item in (previous.get("findings") or [])
+    )
+    if verdict != "comment" or has_blocking:
+        return True
+    return bool(previous.get("snapshot_hash") or previous.get("content_hash"))
+
+
+def _cached_snapshot_matches(
+    previous: dict, diff: ReviewDiff, snapshot_hash: str, *, verify: bool
+) -> bool:
+    if not diff.head_sha or previous.get("last_head") != diff.head_sha:
+        return False
+    if verify and not bool(previous.get("verified")):
+        return False
+    if previous.get("truncated"):
+        if not diff.truncated:
+            return False
+        stored_content = str(previous.get("content_hash") or "")
+        current_text = hashlib.sha256(diff.text.encode("utf-8")).hexdigest()
+        if not stored_content or stored_content != current_text:
+            return False
+    stored_snapshot = str(previous.get("snapshot_hash") or "")
+    stored_content = str(previous.get("content_hash") or "")
+    if stored_snapshot:
+        return stored_snapshot == snapshot_hash
+    current_text = hashlib.sha256(diff.text.encode("utf-8")).hexdigest()
+    if stored_content:
+        if diff.truncated:
+            return False
+        return stored_content in {snapshot_hash, current_text}
+    # Upgrade path: old state has no content hash. Reuse only an unchanged head
+    # whose current snapshot is complete enough to identify the reviewed bytes.
+    if diff.truncated:
+        return False
+    return True
 
 
 def _cached_appraisal(previous: dict, diff: ReviewDiff) -> Appraisal:

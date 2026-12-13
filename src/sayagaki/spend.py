@@ -6,7 +6,10 @@ a rolling hour cap for every model review, and a rolling day cap per repository.
 
 from __future__ import annotations
 
+import fcntl
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -21,6 +24,53 @@ def _now(now: datetime | None) -> datetime:
     if stamp.tzinfo is None:
         return stamp.replace(tzinfo=UTC)
     return stamp
+
+
+_LEDGER_LOCK = "_sayagaki-ledger.lock"
+
+
+@contextmanager
+def ledger_lock(path: Path) -> Iterator[None]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.parent / _LEDGER_LOCK
+    with lock_path.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def admit_review(
+    path: Path,
+    *,
+    repository: str,
+    head_sha: str,
+    hour_limit: int,
+    day_limit: int,
+    channel: str = "github",
+    now: datetime | None = None,
+) -> str | None:
+    """Check spend caps and record the charge under one ledger lock."""
+    with ledger_lock(path):
+        blocked = spend_blocked(
+            path,
+            repository=repository,
+            hour_limit=hour_limit,
+            day_limit=day_limit,
+            channel=channel,
+            now=now,
+        )
+        if blocked:
+            return blocked
+        record_review(
+            path,
+            repository=repository,
+            head_sha=head_sha,
+            channel=channel,
+            now=now,
+        )
+        return None
 
 
 def load_ledger(path: Path) -> list[dict[str, Any]]:
@@ -50,12 +100,17 @@ def _parse(stamp: str) -> datetime | None:
     return parsed
 
 
+def _channel(item: dict[str, Any]) -> str:
+    return str(item.get("channel") or "github")
+
+
 def spend_blocked(
     path: Path,
     *,
     repository: str,
     hour_limit: int,
     day_limit: int,
+    channel: str = "github",
     now: datetime | None = None,
 ) -> str | None:
     stamp = _now(now)
@@ -68,9 +123,13 @@ def spend_blocked(
         created = _parse(str(item.get("at") or ""))
         if created is None:
             continue
-        if created >= hour_cutoff:
+        if created >= hour_cutoff and _channel(item) == channel:
             hour_used += 1
-        if created >= day_cutoff and str(item.get("repository") or "") == repository:
+        if (
+            created >= day_cutoff
+            and _channel(item) == channel
+            and str(item.get("repository") or "") == repository
+        ):
             day_used += 1
     if hour_limit <= 0:
         return "max_reviews_per_hour=0 (model review disabled)"
@@ -86,7 +145,12 @@ def spend_blocked(
 
 
 def record_review(
-    path: Path, *, repository: str, head_sha: str, now: datetime | None = None
+    path: Path,
+    *,
+    repository: str,
+    head_sha: str,
+    channel: str = "github",
+    now: datetime | None = None,
 ) -> None:
     stamp = _now(now)
     entries = load_ledger(path)
@@ -101,6 +165,7 @@ def record_review(
             "at": stamp.isoformat(),
             "repository": repository,
             "head_sha": head_sha,
+            "channel": channel,
         }
     )
     save_ledger(path, kept)

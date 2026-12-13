@@ -29,7 +29,7 @@ All three calls use one OpenAI-compatible client. `OPENAI_BASE_URL` starts at Op
 - Only confirmed `critical` and `major` findings request changes.
 - A pull request review approves when the verdict is `comment` and no finding is blocking. Notes do not withhold the approval.
 - Incomplete scout coverage is not a clean appraisal. A missing, failed, or unparseable scout reply requests changes.
-- A branch stops after two model rounds unless the caller passes `--again`.
+- A branch head stops after two model rounds unless the caller passes `--again`. A new commit resets the head and can start another review.
 - The same head is not sent to the models again.
 - Model reviews stop at 6 in a rolling hour, and at 8 per repository in a rolling day. The ledger survives a restart.
 - Missing keys still allow `--gates-only`.
@@ -39,6 +39,12 @@ All three calls use one OpenAI-compatible client. `OPENAI_BASE_URL` starts at Op
 Review memory lives in `.sayagaki/state.json` inside the reviewed repository. That directory is local and stays out of git.
 
 Writes use optimistic locking on `last_head` and `rounds`. If two appraisals finish at the same time, the second write is dropped and the returned appraisal keeps its verdict without mutating stored state.
+
+## Agents
+
+A skill and `sayagaki mcp` let an agent request an appraisal before a pull request exists. MCP tools collect the local diff or accept a unified diff. When `SAYAGAKI_URL` and `SAYAGAKI_API_TOKEN` are set for this project, the MCP posts that diff to the hosted review API. Otherwise it runs the local engine. This path does not open or comment on a pull request.
+
+Hosted credentials and local model credentials each must come from one place: either the project `.env` or the launch environment, not a mix. MCP sends `client_truncated` on hosted requests when the client-side diff budget was applied so server cache keys stay correct.
 
 ## Cluster
 

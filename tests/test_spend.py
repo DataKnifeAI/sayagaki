@@ -1,7 +1,8 @@
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sayagaki.spend import record_review, spend_blocked
+from sayagaki.spend import admit_review, load_ledger, record_review, spend_blocked
 
 
 def test_hourly_cap_blocks_the_next_review(tmp_path: Path) -> None:
@@ -55,3 +56,66 @@ def test_repo_day_cap_does_not_block_another_repo(tmp_path: Path) -> None:
         )
         is None
     )
+
+
+def test_advisory_channel_does_not_consume_github_hourly_cap(tmp_path: Path) -> None:
+    ledger = tmp_path / "spend.json"
+    now = datetime(2026, 12, 12, 16, 0, tzinfo=UTC)
+    for index in range(6):
+        record_review(
+            ledger,
+            repository="DataKnifeAI/sayagaki",
+            head_sha=f"adv{index}",
+            channel="advisory",
+            now=now - timedelta(minutes=index),
+        )
+    assert (
+        spend_blocked(
+            ledger,
+            repository="DataKnifeAI/sayagaki",
+            hour_limit=6,
+            day_limit=8,
+            channel="github",
+            now=now,
+        )
+        is None
+    )
+
+
+def test_admit_review_serializes_concurrent_charges(tmp_path: Path) -> None:
+    ledger = tmp_path / "spend.json"
+    now = datetime(2026, 12, 12, 16, 0, tzinfo=UTC)
+    for index in range(5):
+        record_review(
+            ledger,
+            repository="DataKnifeAI/sayagaki",
+            head_sha=f"sha{index}",
+            now=now - timedelta(minutes=index),
+        )
+    barrier = threading.Barrier(2)
+    results: list[str | None] = []
+
+    def worker(head: str) -> None:
+        barrier.wait()
+        results.append(
+            admit_review(
+                ledger,
+                repository="DataKnifeAI/sayagaki",
+                head_sha=head,
+                hour_limit=6,
+                day_limit=8,
+                now=now,
+            )
+        )
+
+    threads = [
+        threading.Thread(target=worker, args=("aaa",)),
+        threading.Thread(target=worker, args=("bbb",)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results.count(None) == 1
+    assert any(item and "last hour" in item for item in results)
+    assert len(load_ledger(ledger)) == 6

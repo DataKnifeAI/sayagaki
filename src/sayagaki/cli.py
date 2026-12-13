@@ -53,6 +53,7 @@ def _parser() -> argparse.ArgumentParser:
         help="Return the stored appraisal for this head without a new model round",
     )
     sub.add_parser("github-publish", help="Submit the hosted appraisal as a GitHub review")
+    sub.add_parser("mcp", help="Serve pre-GitHub review tools over MCP stdio")
     return parser
 
 
@@ -78,6 +79,10 @@ def main(argv: list[str] | None = None) -> int:
         from sayagaki.github_ci import github_publish
 
         return github_publish()
+    if args.command == "mcp":
+        from sayagaki.mcp import serve_mcp
+
+        return serve_mcp()
     try:
         repo = find_repo(Path(args.repo).resolve())
     except GitError as exc:
