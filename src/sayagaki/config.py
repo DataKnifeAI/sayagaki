@@ -41,6 +41,10 @@ class Settings:
     @property
     def spend_path(self) -> Path:
         if self.state_dir is not None:
+            parts = self.state_dir.parts
+            if "__advisory__" in parts:
+                root = Path(*parts[: parts.index("__advisory__")])
+                return root / "spend.json"
             # Hosted reviews keep one ledger beside the per-repository state dirs.
             return self.state_dir.parent / "spend.json"
         return self.repo / ".sayagaki" / "spend.json"
@@ -59,11 +63,18 @@ def apply_project_env(repo: Path) -> None:
         return
     raw = dotenv_values(path, interpolate=False)
     launch_kept: set[str] = set()
+    blank_for_dotenv: list[str] = []
     for key, value in raw.items():
         if not key or value is None:
             continue
-        if os.environ.get(key, "").strip():
+        current = os.environ.get(key)
+        if current is not None and str(current).strip():
             launch_kept.add(key)
+        elif key in os.environ and not str(current or "").strip():
+            blank_for_dotenv.append(key)
+    for key in blank_for_dotenv:
+        if key not in launch_kept:
+            os.environ.pop(key, None)
     # load_dotenv(override=False) expands references against launch values.
     load_dotenv(path, override=False)
     for key, value in raw.items():

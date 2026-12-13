@@ -3,9 +3,25 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
+
+_UNTRUSTED_GIT_ENV = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
+
+
+def _git_env() -> dict[str, str]:
+    env = os.environ.copy()
+    for key in _UNTRUSTED_GIT_ENV:
+        env.pop(key, None)
+    return env
 
 TEXT_SUFFIXES = {
     ".py",
@@ -61,6 +77,7 @@ def git(repo: Path, *args: str, check: bool = True) -> str:
         check=False,
         capture_output=True,
         text=True,
+        env=_git_env(),
     )
     if check and result.returncode != 0:
         detail = (result.stderr or result.stdout or "git failed").strip()
@@ -83,6 +100,7 @@ def resolve_base(repo: Path, requested: str | None) -> str:
             check=False,
             capture_output=True,
             text=True,
+            env=_git_env(),
         )
         if probe.returncode == 0:
             return candidate

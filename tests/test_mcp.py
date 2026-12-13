@@ -1,6 +1,8 @@
 import json
+import os
 import subprocess
 import threading
+from dataclasses import replace
 from http.server import ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
@@ -134,7 +136,9 @@ def test_incomplete_hosted_config_does_not_search_for_a_token(monkeypatch) -> No
 
 def test_hosted_review_diff_uses_server(tmp_path: Path, monkeypatch) -> None:
     token = "project-runner-token"
-    handler = _handler(_settings(tmp_path), tmp_path, token)
+    settings = replace(_settings(tmp_path), api_key="test-host-key")
+    monkeypatch.setattr("sayagaki.server.HttpChatClient", _EmptyClient)
+    handler = _handler(settings, tmp_path, token)
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -152,8 +156,14 @@ def test_hosted_review_diff_uses_server(tmp_path: Path, monkeypatch) -> None:
             head_sha="abc123",
         )
         assert outcome.source == "hosted"
-        # Hosted advisory reviews stay off the GitHub ledger and do not need a
-        # live model when the service itself has no key; the request still posts.
+        assert outcome.ok is True
+        assert outcome.code == 2
+        assert outcome.payload["verdict"] == "request_changes"
+        assert any(
+            "secret" in str(item.get("title", "")).lower()
+            or item.get("category") == "secret"
+            for item in outcome.payload.get("findings") or []
+        )
         assert token not in json.dumps(outcome.payload)
     finally:
         server.shutdown()
@@ -162,8 +172,11 @@ def test_hosted_review_diff_uses_server(tmp_path: Path, monkeypatch) -> None:
 
 def test_hosted_review_local_posts_working_tree(tmp_path: Path, monkeypatch) -> None:
     token = "project-runner-token"
-    handler = _handler(_settings(tmp_path / "state"), tmp_path / "state", token)
-    (tmp_path / "state").mkdir()
+    state_root = tmp_path / "state"
+    state_root.mkdir()
+    settings = replace(_settings(state_root), api_key="test-host-key")
+    monkeypatch.setattr("sayagaki.server.HttpChatClient", _EmptyClient)
+    handler = _handler(settings, state_root, token)
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -175,6 +188,10 @@ def test_hosted_review_local_posts_working_tree(tmp_path: Path, monkeypatch) -> 
         monkeypatch.setenv("SAYAGAKI_API_TOKEN", token)
         outcome = review_local(repo=str(repo), base="HEAD", gates_only=False)
         assert outcome.source == "hosted"
+        assert outcome.ok is True
+        assert outcome.code == 2
+        assert outcome.payload["verdict"] == "request_changes"
+        assert outcome.payload.get("findings")
     finally:
         server.shutdown()
         server.server_close()
@@ -490,6 +507,21 @@ def test_review_diff_does_not_advance_cli_checkpoint(tmp_path: Path, monkeypatch
     assert not state_path.is_file()
     advisory = repo / ".sayagaki" / "__advisory__" / "local" / "state.json"
     assert advisory.is_file()
+
+
+def test_blank_env_vars_are_filled_from_dotenv(tmp_path: Path, monkeypatch) -> None:
+    from sayagaki.config import apply_project_env, load_settings
+
+    monkeypatch.setenv("SAYAGAKI_URL", "")
+    monkeypatch.delenv("SAYAGAKI_API_TOKEN", raising=False)
+    (tmp_path / ".env").write_text(
+        "SAYAGAKI_URL=https://sayagaki.example\nSAYAGAKI_API_TOKEN=from-dotenv\n",
+        encoding="utf-8",
+    )
+    apply_project_env(tmp_path)
+    load_settings(tmp_path)
+    assert os.environ.get("SAYAGAKI_URL") == "https://sayagaki.example"
+    assert os.environ.get("SAYAGAKI_API_TOKEN") == "from-dotenv"
 
 
 def test_launch_override_wins_during_env_expansion(tmp_path: Path, monkeypatch) -> None:

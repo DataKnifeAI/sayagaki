@@ -251,6 +251,35 @@ def test_same_head_with_changed_content_is_reviewed_again(tmp_path: Path) -> Non
     assert client.roles == ["scout_a", "scout_b", "scout_a", "scout_b"]
 
 
+def test_verified_appraisal_is_reused_without_verify(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    run_review(settings, diff, client, verify=True, gates_only=False, again=False)
+    roles_after_verify = list(client.roles)
+    second = run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    assert second.round == 1
+    assert client.roles == roles_after_verify
+    assert "already reviewed" in second.notes[0] or "Same head" in second.notes[0]
+
+
+def test_truncated_review_is_redone_when_diff_limit_grows(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    first = _diff(tmp_path)
+    first.text = "A" * 20 + "\n\n[sayagaki: diff truncated]\n"
+    first.truncated = True
+    first.snapshot_hash = "full-same"
+    run_review(settings, first, client, verify=False, gates_only=False, again=False)
+    second = _diff(tmp_path)
+    second.text = "A" * 20
+    second.truncated = False
+    second.snapshot_hash = "full-same"
+    appraisal = run_review(settings, second, client, verify=False, gates_only=False, again=False)
+    assert appraisal.round == 2
+    assert client.roles == ["scout_a", "scout_b", "scout_a", "scout_b"]
+
+
 def test_unverified_appraisal_is_not_reused_for_verify(tmp_path: Path) -> None:
     client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
     settings = _settings(tmp_path)
