@@ -484,6 +484,15 @@ def test_incomplete_coverage_does_not_keep_an_incremental_checkpoint() -> None:
     assert coverage_checkpoint({"last_head": "abc", "coverage_complete": True}) == "abc"
 
 
+def test_scout_empty_findings_list_is_valid(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    appraisal = run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    assert appraisal.verdict == "comment"
+    assert not any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
+
+
 def test_scout_reply_without_findings_list_is_incomplete(tmp_path: Path) -> None:
     client = FakeClient(
         {"scout_a": {"findings": [{"nope": True}]}, "scout_b": {"findings": []}}

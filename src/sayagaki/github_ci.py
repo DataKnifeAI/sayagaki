@@ -135,6 +135,14 @@ def github_review() -> int:
             if retry_sync and not again and "review rounds" in body:
                 again = True
                 continue
+            try:
+                err_data = json.loads(body)
+            except json.JSONDecodeError:
+                err_data = None
+            if isinstance(err_data, dict) and str(err_data.get("verdict") or "") == "error":
+                review_path.unlink(missing_ok=True)
+                print(err_data.get("summary") or body)
+                return 1
             review_path.write_text(body, encoding="utf-8")
             print(body)
             return 1
@@ -172,6 +180,9 @@ def github_publish() -> int:
         print("No appraisal payload to submit.")
         return 0
     data = json.loads(review_path.read_text(encoding="utf-8"))
+    if str(data.get("verdict") or "") == "error":
+        print("Skipping GitHub review submission for error appraisal.")
+        return 0
     from sayagaki.approval import publish_github_review
 
     label, payload, kind = publish_github_review(

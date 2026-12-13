@@ -141,3 +141,24 @@ def test_github_publish_skips_missing_payload(
 ) -> None:
     monkeypatch.setenv("REVIEW_JSON", str(tmp_path / "missing.json"))
     assert github_publish() == 0
+
+
+def test_github_publish_skips_error_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "review.json"
+    path.write_text(
+        '{"verdict":"error","summary":"lost race","findings":[{"blocking":true,"title":"x"}]}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("REVIEW_JSON", str(path))
+    assert github_publish() == 0
+
+
+@pytest.mark.skipif(not WORKFLOWS_ROOT.is_dir(), reason="sibling github-workflows checkout")
+def test_composite_action_skips_publish_when_review_fails() -> None:
+    text = (
+        WORKFLOWS_ROOT / ".github/actions/sayagaki-review/action.yml"
+    ).read_text(encoding="utf-8")
+    assert "steps.review.outcome == 'success'" in text
+    assert "always()" not in text

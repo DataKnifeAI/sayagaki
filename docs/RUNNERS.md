@@ -14,6 +14,8 @@ Review runs through three entry points; they share one engine and appraisal cont
 
 For development, run `sayagaki review` in the repo you are changing. In CI, workflows in [DataKnifeAI/github-workflows](https://github.com/DataKnifeAI/github-workflows) only check out git, install a **pinned** Sayagaki ref for trusted `github-publish` helpers, set `SAYAGAKI_URL` / `SAYAGAKI_API_TOKEN`, and invoke CLI subcommands (`github-review` → hosted API, `github-publish` → GitHub REST). They do not embed review, diff, or model logic in YAML.
 
+**Migration:** Consumer repositories should call `DataKnifeAI/github-workflows` reusable workflows and composite actions—not copies under `sayagaki/.github/workflows` or `sayagaki/.github/actions`. This repository keeps `sayagaki/.github/workflows/review.yml` as a dogfood caller that pins immutable workflow and `sayagaki_ref` SHAs.
+
 ## Cluster
 
 Target **nprd-apps**. Review jobs and runners stay off prd, the same split as the ARC reinstall plan.
@@ -87,7 +89,7 @@ On `synchronize`, the GitHub client retries once with `again` when the hosted re
 
 The publisher checks that the appraisal `head_sha` matches the event head before submission. It does not retract an older change request if a later run approves the same revision, and delayed jobs can still post out of order. Repositories that gate merge on required checks should treat the job outcome as authoritative, not only the latest GitHub review event.
 
-The workflow checks out the pull request head commit (not GitHub's merge ref), posts that diff with `head_sha` set to the same commit, and submits a GitHub review. A `comment` verdict with no blocking findings approves the pull request. That approval is a pull request review, and the verdict name `comment` means there is nothing blocking. `request_changes` submits a request-changes review and fails the job. Notes stay on the approval and do not block it. Pass `approve: false` to post a plain pull request comment instead of approving. A failed review payload also posts a plain comment. GitHub must allow Actions to approve pull requests, otherwise the approve call is rejected.
+The workflow checks out the pull request head commit (not GitHub's merge ref), posts that diff with `head_sha` set to the same commit, and submits a GitHub review when the `github-review` step succeeds. A `comment` verdict with no blocking findings approves the pull request. That approval is a pull request review, and the verdict name `comment` means there is nothing blocking. `request_changes` submits a request-changes review and fails the job. Notes stay on the approval and do not block it. Pass `approve: false` to post a plain pull request comment instead of approving. Hosted `verdict: error` appraisals (including store write conflicts) do not run `github-publish`; the job fails without posting a pull request review event. GitHub must allow Actions to approve pull requests, otherwise the approve call is rejected.
 
 ## Spend limits
 

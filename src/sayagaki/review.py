@@ -263,10 +263,16 @@ def run_review(
                 payload_b, call_b = future_b.result()
             if call_a.ok and not _scout_schema_ok(payload_a):
                 call_a.ok = False
-                call_a.error = call_a.error or "scout reply missing findings list"
+                call_a.error = (
+                    call_a.error
+                    or "scout reply missing findings list or has malformed entries"
+                )
             if call_b.ok and not _scout_schema_ok(payload_b):
                 call_b.ok = False
-                call_b.error = call_b.error or "scout reply missing findings list"
+                call_b.error = (
+                    call_b.error
+                    or "scout reply missing findings list or has malformed entries"
+                )
             calls.extend([call_a, call_b])
             incomplete = not call_a.ok or not call_b.ok
             adjudication_ok = True

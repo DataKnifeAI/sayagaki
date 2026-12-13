@@ -69,6 +69,26 @@ def test_publish_binds_commit_id() -> None:
     assert posted["commit_id"] == "deadbeef0000"
 
 
+def test_publish_error_verdict_is_comment_only() -> None:
+    payload = {
+        "verdict": "error",
+        "summary": "Concurrent review changed state; this appraisal was not stored.",
+        "findings": [
+            {
+                "severity": "major",
+                "path": "store.py",
+                "line": 1,
+                "title": "lost write",
+                "blocking": True,
+            }
+        ],
+    }
+    label, posted, kind = publish_github_review(payload)
+    assert label == "comment"
+    assert kind == "comment"
+    assert "event" not in posted
+
+
 def test_publish_skips_stale_head() -> None:
     payload = {
         "verdict": "comment",
