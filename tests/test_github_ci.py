@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from sayagaki.github_ci import (
+    _python_m,
     github_check_config,
     github_install,
     github_publish,
@@ -19,6 +20,10 @@ WORKFLOWS_ROOT = ROOT.parent / "github-workflows"
 
 def test_require_publisher_imports_helper() -> None:
     require_publisher()
+
+
+def test_child_interpreters_use_safe_path() -> None:
+    assert _python_m("pip", "--version")[1:3] == ["-P", "-m"]
 
 
 def test_github_check_config_requires_secrets(monkeypatch: pytest.MonkeyPatch) -> None:

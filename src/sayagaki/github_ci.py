@@ -32,13 +32,13 @@ def github_install() -> int:
         print(f"Publisher checkout is missing pyproject.toml: {publisher}")
         return 1
     if not _pip_available():
-        subprocess.run([sys.executable, "-m", "ensurepip", "--upgrade"], check=True)
+        subprocess.run(_python_m("ensurepip", "--upgrade"), check=True)
     subprocess.run(
-        [sys.executable, "-m", "pip", "install", "-e", str(publisher)],
+        _python_m("pip", "install", "-e", str(publisher)),
         check=True,
     )
     subprocess.run(
-        [sys.executable, "-m", "sayagaki", "github-review", "--help"],
+        _python_m("sayagaki", "github-review", "--help"),
         check=True,
         stdout=subprocess.DEVNULL,
     )
@@ -56,10 +56,15 @@ def github_check_config() -> int:
     return 0
 
 
+def _python_m(*args: str) -> list[str]:
+    """Child interpreters ignore cwd so a PR checkout cannot supply pip or sayagaki."""
+    return [sys.executable, "-P", "-m", *args]
+
+
 def _pip_available() -> bool:
     try:
         subprocess.run(
-            [sys.executable, "-m", "pip", "--version"],
+            _python_m("pip", "--version"),
             check=True,
             capture_output=True,
         )

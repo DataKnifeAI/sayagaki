@@ -27,8 +27,21 @@ class RoundLimit(RuntimeError):
     """Raised when the branch already used its review rounds."""
 
 
+def _usable_finding(item: object) -> bool:
+    if not isinstance(item, dict):
+        return False
+    title = str(item.get("title") or "").strip()
+    path = str(item.get("path") or "").strip()
+    return bool(title and path)
+
+
 def _scout_schema_ok(payload: dict) -> bool:
-    return isinstance(payload, dict) and isinstance(payload.get("findings"), list)
+    if not isinstance(payload, dict):
+        return False
+    items = payload.get("findings")
+    if not isinstance(items, list):
+        return False
+    return all(_usable_finding(item) for item in items)
 
 
 def _findings_from_payload(payload: dict, source: str) -> list[Finding]:

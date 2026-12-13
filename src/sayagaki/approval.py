@@ -8,6 +8,8 @@ def review_event(payload: dict) -> str | None:
     if not isinstance(payload, dict):
         return None
     verdict = str(payload.get("verdict") or "")
+    if verdict == "error":
+        return None
     findings = payload.get("findings") or []
     blocking = any(isinstance(item, dict) and item.get("blocking") for item in findings)
     if verdict == "request_changes" or blocking:

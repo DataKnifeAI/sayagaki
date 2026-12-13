@@ -485,7 +485,9 @@ def test_incomplete_coverage_does_not_keep_an_incremental_checkpoint() -> None:
 
 
 def test_scout_reply_without_findings_list_is_incomplete(tmp_path: Path) -> None:
-    client = FakeClient({"scout_a": {"summary": "looks fine"}, "scout_b": {"findings": []}})
+    client = FakeClient(
+        {"scout_a": {"findings": [{"nope": True}]}, "scout_b": {"findings": []}}
+    )
     settings = _settings(tmp_path)
     diff = _diff(tmp_path)
     appraisal = run_review(settings, diff, client, verify=False, gates_only=False, again=False)
