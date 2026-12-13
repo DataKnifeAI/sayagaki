@@ -9,12 +9,12 @@ from dataclasses import dataclass
 from io import BufferedIOBase
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO
+from urllib.parse import urlparse
 
 import httpx
-from dotenv import load_dotenv
 
 from sayagaki import __version__
-from sayagaki.config import Settings, load_settings
+from sayagaki.config import Settings, apply_project_env, load_settings
 from sayagaki.diff import GitError, collect_diff, diff_from_text, find_repo, git
 from sayagaki.gates import has_verify_target
 from sayagaki.llm import HttpChatClient
@@ -152,14 +152,13 @@ def read_message(stream: BinaryIO | TextIO | BufferedIOBase) -> dict[str, Any] |
 
 
 def write_message(stream: BinaryIO | TextIO | BufferedIOBase, payload: dict[str, Any]) -> None:
-    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-    header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+    body = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
     if hasattr(stream, "buffer"):
         stream = stream.buffer  # type: ignore[assignment]
     try:
-        stream.write(header + body)  # type: ignore[arg-type]
+        stream.write(body)  # type: ignore[arg-type]
     except TypeError:
-        stream.write((header + body).decode("utf-8"))  # type: ignore[arg-type]
+        stream.write(body.decode("utf-8"))  # type: ignore[arg-type]
     stream.flush()
 
 
@@ -241,12 +240,12 @@ def review_diff(
     repo: str | None = None,
 ) -> ReviewOutcome:
     root: Path | None = None
-    if repo:
-        try:
-            root = find_repo(Path(repo).resolve())
-        except GitError as exc:
+    try:
+        root = find_repo(Path(repo or ".").resolve())
+    except GitError as exc:
+        if repo:
             return ReviewOutcome(False, 3, "local", {"error": str(exc)})
-        _load_project_env(root)
+    _load_project_env(root or Path.cwd())
     hosted = _hosted_state()
     if hosted == "incomplete":
         return ReviewOutcome(
@@ -350,7 +349,10 @@ def _local_repo(
     previous_head = None
     if not full:
         state = load_state(settings.state_path)
-        preview = collect_diff(repo, base=base, max_chars=settings.max_diff_chars)
+        try:
+            preview = collect_diff(repo, base=base, max_chars=settings.max_diff_chars)
+        except GitError as exc:
+            return ReviewOutcome(False, 3, "local", {"error": str(exc)})
         key = f"{preview.branch}|{preview.base_ref}"
         previous = (state.get("reviews") or {}).get(key) or {}
         previous_head = previous.get("last_head")
@@ -439,9 +441,22 @@ def _local_diff(settings: Settings, payload: dict[str, Any]) -> ReviewOutcome:
     return ReviewOutcome(True, code, "local", body)
 
 
+def _hosted_url_error(url: str) -> str | None:
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "https" and host:
+        return None
+    if parsed.scheme == "http" and host in {"127.0.0.1", "localhost", "::1"}:
+        return None
+    return "hosted review URL must use HTTPS, or HTTP on loopback"
+
+
 def _post_hosted(payload: dict[str, Any]) -> ReviewOutcome:
     base = os.environ.get("SAYAGAKI_URL", "").strip().rstrip("/")
     token = os.environ.get("SAYAGAKI_API_TOKEN", "").strip()
+    url_error = _hosted_url_error(base)
+    if url_error:
+        return ReviewOutcome(False, 3, "hosted", {"error": url_error})
     timeout_raw = os.environ.get("SAYAGAKI_TIMEOUT", "").strip() or "180"
     try:
         timeout = float(timeout_raw)
@@ -490,7 +505,7 @@ def _hosted_state() -> str:
 
 
 def _load_project_env(repo: Path) -> None:
-    load_dotenv(repo / ".env", override=False)
+    apply_project_env(repo)
 
 
 def _repository_name(repo: Path) -> str:

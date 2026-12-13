@@ -239,6 +239,17 @@ def test_same_head_skips_a_second_model_review(tmp_path: Path) -> None:
     assert "already reviewed" in second.notes[0] or "Same head" in second.notes[0]
 
 
+def test_same_head_with_changed_content_is_reviewed_again(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    diff.text = "+ return total + tax\n"
+    second = run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    assert second.round == 2
+    assert client.roles == ["scout_a", "scout_b", "scout_a", "scout_b"]
+
+
 def test_incomplete_same_head_is_appraised_again(tmp_path: Path) -> None:
     class ScoutBFail:
         def __init__(self) -> None:

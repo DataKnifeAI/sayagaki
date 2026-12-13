@@ -163,6 +163,7 @@ def review_record(
     summary: str = "",
     coverage_complete: bool = False,
     truncated: bool = False,
+    content_hash: str = "",
 ) -> dict[str, Any]:
     closed = set(previous.get("closed") or [])
     open_before = {
@@ -184,6 +185,7 @@ def review_record(
             previous, head_sha=head_sha, coverage_complete_now=coverage_complete
         ),
         "last_head": head_sha,
+        "content_hash": content_hash,
         "closed": sorted(closed),
         "findings": [item.to_dict() for item in stored],
         "verdict": "request_changes" if any(item.blocking for item in stored) else "comment",

@@ -7,7 +7,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_SCOUT_A = "z-ai/glm-5.3-flash"
@@ -46,6 +46,26 @@ class Settings:
         return self.repo / ".sayagaki" / "spend.json"
 
 
+_DOTENV_KEYS: set[str] = set()
+
+
+def apply_project_env(repo: Path) -> None:
+    """Load this project's .env without keeping a previous project's values."""
+    for key in list(_DOTENV_KEYS):
+        os.environ.pop(key, None)
+    _DOTENV_KEYS.clear()
+    path = repo / ".env"
+    if not path.is_file():
+        return
+    for key, value in dotenv_values(path).items():
+        if not key or value is None:
+            continue
+        if os.environ.get(key, "").strip():
+            continue
+        os.environ[key] = value
+        _DOTENV_KEYS.add(key)
+
+
 def _toml(repo: Path) -> dict:
     path = repo / "sayagaki.toml"
     if not path.is_file():
@@ -56,8 +76,7 @@ def _toml(repo: Path) -> dict:
 
 
 def load_settings(repo: Path) -> Settings:
-    load_dotenv(repo / ".env")
-    load_dotenv()
+    apply_project_env(repo)
     file_cfg = _toml(repo)
     models = file_cfg.get("models") if isinstance(file_cfg.get("models"), dict) else {}
     review = file_cfg.get("review") if isinstance(file_cfg.get("review"), dict) else {}

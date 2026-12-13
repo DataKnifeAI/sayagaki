@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 
 from sayagaki.config import Settings
@@ -290,11 +291,13 @@ def run_review(
     key = review_key(diff.branch, diff.base_ref)
     previous = prior_review(state, key)
     rounds_done = int(previous.get("rounds") or 0)
+    content_hash = hashlib.sha256(diff.text.encode("utf-8")).hexdigest()
     if (
         not gates_only
         and not again
         and diff.head_sha
         and previous.get("last_head") == diff.head_sha
+        and previous.get("content_hash") == content_hash
         and rounds_done > 0
         and coverage_complete(previous)
     ):
@@ -479,6 +482,7 @@ def run_review(
             summary=summary,
             coverage_complete=covered,
             truncated=diff.truncated,
+            content_hash=content_hash,
         )
         if save_review_record(
             settings.state_path,
