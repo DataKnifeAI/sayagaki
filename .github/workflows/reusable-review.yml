@@ -48,6 +48,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          path: sayagaki-publisher
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: actions/checkout@v4
+        with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
@@ -55,13 +60,13 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Sayagaki
+      - name: Install Sayagaki publisher
         run: |
           set -euo pipefail
           if ! python3 -m pip --version >/dev/null 2>&1; then
             python3 -m ensurepip --upgrade
           fi
-          python3 -m pip install -e .
+          python3 -m pip install -e sayagaki-publisher
 
       - name: Require the hosted reviewer
         env:

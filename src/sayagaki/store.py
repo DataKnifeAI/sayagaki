@@ -129,9 +129,8 @@ def _rounds_after(previous: dict[str, Any], *, head_sha: str, coverage_complete_
     return prev_rounds + 1
 
 
-def remember(
-    state: dict[str, Any],
-    key: str,
+def review_record(
+    previous: dict[str, Any],
     *,
     head_sha: str,
     findings: list[Finding],
@@ -139,7 +138,6 @@ def remember(
     summary: str = "",
     coverage_complete: bool = False,
 ) -> dict[str, Any]:
-    previous = prior_review(state, key)
     closed = set(previous.get("closed") or [])
     open_before = {
         item.get("fingerprint"): item
@@ -155,7 +153,7 @@ def remember(
     stored = findings
     if not coverage_complete:
         stored = carry_forward_open(previous, findings, coverage_complete_now=False)
-    state.setdefault("reviews", {})[key] = {
+    return {
         "rounds": _rounds_after(
             previous, head_sha=head_sha, coverage_complete_now=coverage_complete
         ),
@@ -166,4 +164,22 @@ def remember(
         "summary": summary,
         "coverage_complete": bool(coverage_complete),
     }
-    return state
+
+
+def save_review_record(
+    path: Path,
+    key: str,
+    record: dict[str, Any],
+    *,
+    expect_last_head: str,
+    expect_rounds: int,
+) -> bool:
+    state = load_state(path)
+    current = prior_review(state, key)
+    if str(current.get("last_head") or "") != expect_last_head:
+        return False
+    if int(current.get("rounds") or 0) != expect_rounds:
+        return False
+    state.setdefault("reviews", {})[key] = record
+    save_state(path, state)
+    return True

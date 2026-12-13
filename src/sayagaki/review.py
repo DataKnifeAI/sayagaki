@@ -17,9 +17,9 @@ from sayagaki.store import (
     coverage_complete,
     load_state,
     prior_review,
-    remember,
     review_key,
-    save_state,
+    review_record,
+    save_review_record,
 )
 
 
@@ -330,17 +330,29 @@ def run_review(
     if gates_only:
         round_no = rounds_done
     else:
-        remember(
-            state,
-            key,
+        lock_head = str(previous.get("last_head") or "")
+        lock_rounds = int(previous.get("rounds") or 0)
+        record = review_record(
+            previous,
             head_sha=diff.head_sha,
             findings=findings,
             changed_paths=diff.paths,
             summary=summary,
             coverage_complete=covered,
         )
-        save_state(settings.state_path, state)
-        round_no = int(prior_review(state, key).get("rounds") or 1)
+        if save_review_record(
+            settings.state_path,
+            key,
+            record,
+            expect_last_head=lock_head,
+            expect_rounds=lock_rounds,
+        ):
+            round_no = int(record.get("rounds") or 1)
+        else:
+            notes.append("Concurrent review changed state; this appraisal was not stored.")
+            round_no = int(
+                prior_review(load_state(settings.state_path), key).get("rounds") or lock_rounds or 1
+            )
 
     return Appraisal(
         verdict=verdict,

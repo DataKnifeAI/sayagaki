@@ -38,6 +38,8 @@ All three calls use one OpenAI-compatible client. `OPENAI_BASE_URL` starts at Op
 
 Review memory lives in `.sayagaki/state.json` inside the reviewed repository. That directory is local and stays out of git.
 
+Writes use optimistic locking on `last_head` and `rounds`. If two appraisals finish at the same time, the second write is dropped and the returned appraisal keeps its verdict without mutating stored state.
+
 ## Cluster
 
 The operator reconciles a `Sayagaki` custom resource into the review Deployment, Service, volume, and Ingress. Runners call `POST /v1/review` with the pull request diff. The model key and runner token come from Secrets in that namespace. Hosted state lives on the review volume, one directory per repository.

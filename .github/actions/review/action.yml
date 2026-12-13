@@ -20,10 +20,29 @@ inputs:
     description: Approve the pull request when the appraisal has no blocking findings.
     required: false
     default: "true"
+  runtime_ref:
+    description: Git ref that supplies the GitHub publisher helpers. Defaults to the action ref or main.
+    required: false
+    default: ""
 
 runs:
   using: composite
   steps:
+    - name: Resolve publisher ref
+      id: publisher
+      shell: bash
+      run: |
+        ref="${{ inputs.runtime_ref || github.action_ref }}"
+        if [ -z "$ref" ]; then
+          ref="main"
+        fi
+        echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/checkout@v4
+      with:
+        path: sayagaki-publisher
+        ref: ${{ steps.publisher.outputs.ref }}
+
     - uses: actions/checkout@v4
       with:
         fetch-depth: 0
@@ -33,14 +52,14 @@ runs:
       with:
         python-version: "3.12"
 
-    - name: Install Sayagaki
+    - name: Install Sayagaki publisher
       shell: bash
       run: |
         set -euo pipefail
         if ! python3 -m pip --version >/dev/null 2>&1; then
           python3 -m ensurepip --upgrade
         fi
-        python3 -m pip install -e .
+        python3 -m pip install -e sayagaki-publisher
 
     - name: Require the hosted reviewer
       shell: bash
