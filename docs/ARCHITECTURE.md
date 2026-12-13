@@ -40,6 +40,10 @@ Review memory lives in `.sayagaki/state.json` inside the reviewed repository. Th
 
 Writes use optimistic locking on `last_head` and `rounds`. If two appraisals finish at the same time, the second write is dropped and the returned appraisal keeps its verdict without mutating stored state.
 
+## Agents
+
+A skill and `sayagaki mcp` let an agent request an appraisal before a pull request exists. MCP tools collect the local diff or accept a unified diff. When `SAYAGAKI_URL` and `SAYAGAKI_API_TOKEN` are set for this project, the MCP posts that diff to the hosted review API. Otherwise it runs the local engine. This path does not open or comment on a pull request.
+
 ## Cluster
 
 The operator reconciles a `Sayagaki` custom resource into the review Deployment, Service, volume, and Ingress. Runners call `POST /v1/review` with the pull request diff. The model key and runner token come from Secrets in that namespace. Hosted state lives on the review volume, one directory per repository.
