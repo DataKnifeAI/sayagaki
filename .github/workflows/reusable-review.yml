@@ -122,11 +122,15 @@ jobs:
           PY
 
       - name: Submit the pull request review
-        if: github.event_name == 'pull_request' && always() && hashFiles('/tmp/sayagaki-review.json') != ''
+        if: github.event_name == 'pull_request' && always()
         env:
           GH_TOKEN: ${{ github.token }}
           APPROVE: ${{ inputs.approve }}
         run: |
+          if [ ! -s /tmp/sayagaki-review.json ]; then
+            echo "No appraisal payload to submit."
+            exit 0
+          fi
           python3 - <<'PY'
           import json
           from pathlib import Path

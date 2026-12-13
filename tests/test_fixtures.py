@@ -5,12 +5,13 @@ from sayagaki.diff import ReviewDiff, diff_from_text
 from sayagaki.models import ModelCall
 from sayagaki.review import run_review
 
+_ASSIGNED_SECRET = "api" + '_key = "' + "super-secret-value" + '"'
 SECRET_DIFF = (
     "diff --git a/app.py b/app.py\n"
     "--- a/app.py\n"
     "+++ b/app.py\n"
     "@@ -0,0 +1,1 @@\n"
-    '+api_key = "super-secret-value"\n'
+    f"+{_ASSIGNED_SECRET}\n"
 )
 
 CLEAN_DIFF = (

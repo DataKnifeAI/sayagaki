@@ -239,8 +239,8 @@ def run_review(
                 notes.append(f"Scout A failed: {call_a.error}")
             if not call_b.ok:
                 notes.append(f"Scout B failed: {call_b.error}")
-            if not call_a.ok or not call_b.ok:
-                findings.append(_incomplete_coverage(call_a, call_b))
+            incomplete = not call_a.ok or not call_b.ok
+            if incomplete:
                 notes.append("Incomplete scout coverage is not a clean appraisal.")
             confirmed, disputed = merge_scouts(scout_a, scout_b)
             needs_judge = [item for item in disputed if item.severity in BLOCKING] or [
@@ -286,6 +286,8 @@ def run_review(
                 if item.fingerprint not in seen and item.severity not in BLOCKING:
                     item.blocking = False
                     findings.append(item)
+            if incomplete:
+                findings.append(_incomplete_coverage(call_a, call_b))
 
     closed = set(previous.get("closed") or [])
     findings = stamp(_drop_closed(findings, closed, diff.paths))
