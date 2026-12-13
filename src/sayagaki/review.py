@@ -44,6 +44,39 @@ def _scout_schema_ok(payload: dict) -> bool:
     return all(_usable_finding(item) for item in items)
 
 
+def _adjudication_decision_ok(item: object) -> bool:
+    if not isinstance(item, dict):
+        return False
+    fingerprint = str(item.get("fingerprint") or "").strip()
+    if not fingerprint:
+        return False
+    return item.get("keep") in (True, False)
+
+
+def _adjudication_schema_ok(payload: dict, disputed: list[Finding]) -> bool:
+    if not disputed:
+        return True
+    if not isinstance(payload, dict):
+        return False
+    items = payload.get("findings")
+    if not isinstance(items, list):
+        return False
+    if not all(_adjudication_decision_ok(item) for item in items):
+        return False
+    decided = {
+        str(item.get("fingerprint") or "").strip()
+        for item in items
+        if isinstance(item, dict)
+    }
+    return {item.fingerprint for item in disputed}.issubset(decided)
+
+
+def _stored_truncated(previous: dict, diff: ReviewDiff) -> bool:
+    if "truncated" in previous:
+        return bool(previous.get("truncated"))
+    return diff.truncated
+
+
 def _findings_from_payload(payload: dict, source: str) -> list[Finding]:
     items = payload.get("findings") if isinstance(payload, dict) else None
     if not isinstance(items, list):
@@ -350,7 +383,7 @@ def run_review(
                         ),
                     )
                     calls.append(judge_call)
-                    if judge_call.ok:
+                    if judge_call.ok and _adjudication_schema_ok(judge_payload, disputed):
                         judged = apply_adjudication(disputed, judge_payload)
                         # Confirmed majors stay unless the adjudicator drops them.
                         dropped = {
@@ -363,7 +396,13 @@ def run_review(
                         ]
                     else:
                         adjudication_ok = False
-                        notes.append(f"Adjudicator failed: {judge_call.error}")
+                        if judge_call.ok:
+                            notes.append(
+                                "Adjudicator reply missing findings list or "
+                                "incomplete decisions for disputed items."
+                            )
+                        else:
+                            notes.append(f"Adjudicator failed: {judge_call.error}")
                         notes.append(
                             "Adjudication was unavailable, so disputed blocking findings were kept."
                         )
@@ -472,7 +511,7 @@ def _cached_appraisal(previous: dict, diff: ReviewDiff) -> Appraisal:
         calls=[],
         round=int(previous.get("rounds") or 1),
         incremental=diff.incremental,
-        truncated=bool(previous.get("truncated")),
+        truncated=_stored_truncated(previous, diff),
         base_ref=diff.base_ref,
         head_sha=diff.head_sha,
         branch=diff.branch,

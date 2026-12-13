@@ -161,5 +161,6 @@ def test_composite_action_publishes_on_request_changes_exit() -> None:
         WORKFLOWS_ROOT / ".github/actions/sayagaki-review/action.yml"
     ).read_text(encoding="utf-8")
     assert "continue-on-error: true" in text
-    assert "steps.review.outputs.exit_code == '2'" in text
+    assert "steps.review.outputs.exit_code != '0'" in text
+    assert "exit ${{ steps.review.outputs.exit_code }}" in text
     assert "GITHUB_EVENT_ACTION" not in text

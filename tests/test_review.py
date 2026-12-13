@@ -188,6 +188,31 @@ def test_replay_persists_truncated_from_store(tmp_path: Path) -> None:
     assert replayed.truncated is True
 
 
+def test_replay_truncated_legacy_store_falls_back_to_diff(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    diff.truncated = True
+    save_state(
+        settings.state_path,
+        {
+            "reviews": {
+                "work|main": {
+                    "rounds": 1,
+                    "last_head": "bbb",
+                    "closed": [],
+                    "findings": [],
+                    "verdict": "comment",
+                    "summary": "No defects found in this appraisal.",
+                    "coverage_complete": True,
+                }
+            }
+        },
+    )
+    replayed = replay_stored_review(settings, diff)
+    assert replayed is not None
+    assert replayed.truncated is True
+
+
 def test_replay_stored_review_returns_committed_head(tmp_path: Path) -> None:
     client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
     settings = _settings(tmp_path)
@@ -446,6 +471,46 @@ def test_dual_scout_failure_requests_changes(tmp_path: Path) -> None:
     )
     assert appraisal.verdict == "request_changes"
     assert any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
+
+
+def test_incomplete_adjudicator_schema_blocks_coverage(tmp_path: Path) -> None:
+    bug = {
+        "path": "cart.py",
+        "line": 8,
+        "severity": "major",
+        "category": "correctness",
+        "title": "Empty cart divides by zero",
+        "detail": "average divides by item count",
+        "evidence": "total / len(items)",
+    }
+    other = {
+        "path": "cart.py",
+        "line": 12,
+        "severity": "major",
+        "category": "correctness",
+        "title": "Tax is ignored",
+        "detail": "total omits tax",
+        "evidence": "return subtotal",
+    }
+
+    class IncompleteJudge:
+        def complete(self, *, role: str, model: str, system: str, user: str):
+            if role == "adjudicator":
+                return {"findings": []}, ModelCall(
+                    role=role, model=model, ok=True, latency_ms=5
+                )
+            if role == "scout_a":
+                return {"findings": [bug]}, ModelCall(role=role, model=model, ok=True, latency_ms=5)
+            return {"findings": [other]}, ModelCall(role=role, model=model, ok=True, latency_ms=5)
+
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    appraisal = run_review(
+        settings, diff, IncompleteJudge(), verify=False, gates_only=False, again=False
+    )
+    assert appraisal.verdict == "request_changes"
+    review = prior_review(load_state(settings.state_path), "work|main")
+    assert review.get("coverage_complete") is False
 
 
 def test_unavailable_adjudicator_keeps_disputed_blockers(tmp_path: Path) -> None:
