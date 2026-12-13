@@ -4,6 +4,7 @@ from sayagaki.config import Settings
 from sayagaki.diff import ReviewDiff, diff_from_text
 from sayagaki.models import ModelCall
 from sayagaki.review import run_review
+from sayagaki.store import load_state, save_state
 
 _ASSIGNED_SECRET = "api" + '_key = "' + "super-secret-value" + '"'
 SECRET_DIFF = (
@@ -182,3 +183,34 @@ def test_one_scout_parse_failure_is_not_a_clean_comment(tmp_path: Path) -> None:
         item.title == "Incomplete scout coverage" and item.blocking for item in appraisal.findings
     )
     assert any("Incomplete scout coverage" in note for note in appraisal.notes)
+
+
+def test_closed_fingerprint_does_not_suppress_incomplete_coverage(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    first = run_review(
+        settings,
+        _diff(tmp_path, CLEAN_DIFF),
+        OneScoutParseFailure(),
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    coverage = next(item for item in first.findings if item.title == "Incomplete scout coverage")
+    state = load_state(settings.state_path)
+    review = next(iter((state.get("reviews") or {}).values()))
+    review["closed"] = [coverage.fingerprint]
+    save_state(settings.state_path, state)
+    diff = _diff(tmp_path, CLEAN_DIFF)
+    diff.head_sha = "fixture-head-2"
+    second = run_review(
+        settings,
+        diff,
+        OneScoutParseFailure(),
+        verify=False,
+        gates_only=False,
+        again=True,
+    )
+    assert second.verdict == "request_changes"
+    assert any(
+        item.title == "Incomplete scout coverage" and item.blocking for item in second.findings
+    )

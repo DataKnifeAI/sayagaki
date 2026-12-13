@@ -147,6 +147,9 @@ def _drop_closed(
 ) -> list[Finding]:
     kept: list[Finding] = []
     for item in findings:
+        if item.source == "gate":
+            kept.append(item)
+            continue
         if item.fingerprint in closed and item.path not in changed_paths:
             continue
         kept.append(item)
@@ -290,7 +293,8 @@ def run_review(
                 findings.append(_incomplete_coverage(call_a, call_b))
 
     closed = set(previous.get("closed") or [])
-    findings = stamp(_drop_closed(findings, closed, diff.paths))
+    findings = stamp(findings)
+    findings = _drop_closed(findings, closed, diff.paths)
     blocking = [item for item in findings if item.blocking]
     verdict = "request_changes" if blocking else "comment"
     if not findings:
