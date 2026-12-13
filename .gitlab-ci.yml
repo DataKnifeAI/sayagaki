@@ -127,7 +127,6 @@ deploy:
       NAMESPACE="sayagaki-system"
       REVIEW_NAMESPACE="sayagaki"
       REVIEW_NAME="sayagaki"
-      KUBECONFIG_VAR="NPRD_APPS_KUBECONFIG"
       if [ -n "${SAYAGAKI_CONFIG:-}" ]; then
         echo "Loading SAYAGAKI_CONFIG"
         if [ -f "$SAYAGAKI_CONFIG" ]; then
@@ -142,7 +141,11 @@ deploy:
         _n="$(val namespace || true)"; [ -n "${_n}" ] && NAMESPACE="$_n"
         _r="$(val review_namespace || true)"; [ -n "${_r}" ] && REVIEW_NAMESPACE="$_r"
         _name="$(val review_name || true)"; [ -n "${_name}" ] && REVIEW_NAME="$_name"
-        _k="$(val kubeconfig_var || true)"; [ -n "${_k}" ] && KUBECONFIG_VAR="$_k"
+        _k="$(val kubeconfig_var || true)"
+        if [ -n "${_k}" ] && [ "$_k" != "NPRD_APPS_KUBECONFIG" ]; then
+          echo "kubeconfig_var must be NPRD_APPS_KUBECONFIG"
+          exit 1
+        fi
       fi
       if [ "$CLUSTER" != "nprd-apps" ] || [ "$CONTEXT" != "nprd-apps" ]; then
         echo "Sayagaki deploys only to nprd-apps"
@@ -152,9 +155,9 @@ deploy:
         echo "Deploy manifests are fixed to sayagaki-system and sayagaki/sayagaki"
         exit 1
       fi
-      eval "KC_RAW=\${$KUBECONFIG_VAR:-}"
+      KC_RAW="${NPRD_APPS_KUBECONFIG:-}"
       if [ -z "${KC_RAW}" ]; then
-        echo "Missing kubeconfig variable: $KUBECONFIG_VAR"
+        echo "Missing kubeconfig variable: NPRD_APPS_KUBECONFIG"
         exit 1
       fi
       if printf '%s' "$KC_RAW" | base64 -d > "$KUBECONFIG" 2>/dev/null; then
@@ -220,25 +223,34 @@ deploy:
           ;;
       esac
       echo "Applying CRD and operator, then rolling $OPERATOR_IMAGE_REF"
-      kubectl --context "$KUBE_CONTEXT" apply -f config/crd/sayagaki.dataknife.ai_sayagakis.yaml
-      kubectl --context "$KUBE_CONTEXT" apply -f config/default/namespace.yaml
-      kubectl --context "$KUBE_CONTEXT" apply -f config/manager/deployment.yaml
-      kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" set image deployment/sayagaki-operator \
-        manager="$OPERATOR_IMAGE_REF"
+      kubectl --context "$KUBE_CONTEXT" apply --server-side -f config/crd/sayagaki.dataknife.ai_sayagakis.yaml
+      kubectl --context "$KUBE_CONTEXT" apply --server-side -f config/default/namespace.yaml
+      sed "s|image: .*|image: ${OPERATOR_IMAGE_REF}|" \
+        config/manager/deployment.yaml > /tmp/sayagaki-operator-deployment.yaml
+      kubectl --context "$KUBE_CONTEXT" apply -f /tmp/sayagaki-operator-deployment.yaml
       kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" annotate deployment/sayagaki-operator \
         sayagaki.dataknife.ai/deployed-sha="$CI_COMMIT_SHA" \
         --overwrite
       wait_deploy_image "$NAMESPACE" sayagaki-operator "$OPERATOR_IMAGE_REF" 300
       echo "Applying the review resource with image $HARBOR_REGISTRY/$HARBOR_PROJECT/$REVIEW_IMAGE:$SHA_TAG"
       REVIEW_REPOSITORY="$HARBOR_REGISTRY/$HARBOR_PROJECT/$REVIEW_IMAGE"
-      if kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get sayagaki "$REVIEW_NAME" >/dev/null 2>&1; then
+      _get_status=0
+      _get_out="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get sayagaki "$REVIEW_NAME" 2>&1)" || _get_status=$?
+      if [ "$_get_status" -eq 0 ]; then
         kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" patch sayagaki "$REVIEW_NAME" --type merge \
           -p "{\"spec\":{\"image\":{\"repository\":\"${REVIEW_REPOSITORY}\",\"tag\":\"${SHA_TAG}\"}}}"
-      else
+      elif printf '%s\n' "$_get_out" | grep -Eq 'Error from server \(NotFound\)'; then
         sed -e "s|repository: .*|repository: ${REVIEW_REPOSITORY}|" \
           -e "s|tag: \"0.1.0\"|tag: \"${SHA_TAG}\"|" \
           config/samples/sayagaki_v1alpha1_sayagaki.yaml > /tmp/sayagaki.yaml
-        kubectl --context "$KUBE_CONTEXT" apply -f /tmp/sayagaki.yaml
+        sed -n '1,/^---$/p' /tmp/sayagaki.yaml | sed '/^---$/d' > /tmp/sayagaki-namespace.yaml
+        kubectl --context "$KUBE_CONTEXT" apply --server-side -f /tmp/sayagaki-namespace.yaml
+        sed -n '/^---$/,$p' /tmp/sayagaki.yaml | sed '1d' > /tmp/sayagaki-cr.yaml
+        kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" create -f /tmp/sayagaki-cr.yaml
+      else
+        printf '%s\n' "$_get_out" >&2
+        echo "Failed to read Sayagaki $REVIEW_NAMESPACE/$REVIEW_NAME"
+        exit 1
       fi
       wait_deploy_image "$REVIEW_NAMESPACE" "$REVIEW_NAME" "$REVIEW_IMAGE_REF" 300
       _phase_deadline=$(( $(date +%s) + 90 ))
