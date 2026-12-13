@@ -2,42 +2,80 @@ from pathlib import Path
 
 import pytest
 
-from sayagaki.github_ci import github_publish, github_review, require_publisher
+from sayagaki.github_ci import (
+    github_check_config,
+    github_install,
+    github_publish,
+    github_review,
+    require_publisher,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS_ROOT = ROOT.parent / "github-workflows"
 
 
 def test_require_publisher_imports_helper() -> None:
     require_publisher()
 
 
-def test_github_workflows_call_package_cli() -> None:
-    files = [
-        ROOT / ".github/actions/review/action.yml",
-        ROOT / ".github/workflows/reusable-review.yml",
-    ]
-    for path in files:
-        text = path.read_text(encoding="utf-8")
-        assert "python3 - <<" not in text
-        assert "python - <<" not in text
-        assert "python3 -m sayagaki github-review" in text
-        assert "python3 -m sayagaki github-publish" in text
-        assert "github.event.repository.default_branch" not in text
+def test_github_check_config_requires_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SAYAGAKI_URL", raising=False)
+    monkeypatch.delenv("SAYAGAKI_API_TOKEN", raising=False)
+    assert github_check_config() == 1
+    monkeypatch.setenv("SAYAGAKI_URL", "http://example.invalid")
+    monkeypatch.setenv("SAYAGAKI_API_TOKEN", "token")
+    assert github_check_config() == 0
 
 
-def test_reusable_workflow_checks_out_workflow_revision() -> None:
-    text = (ROOT / ".github/workflows/reusable-review.yml").read_text(encoding="utf-8")
-    assert "repository: ${{ job.workflow_repository }}" in text
-    assert "ref: ${{ job.workflow_sha }}" in text
-    head = text.index("ref: ${{ github.event.pull_request.head.sha || github.sha }}")
-    publisher = text.index("path: sayagaki-publisher")
-    assert head < publisher
+def test_github_install_requires_publisher_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SAYAGAKI_PUBLISHER_PATH", raising=False)
+    assert github_install() == 1
 
 
-def test_composite_action_checks_out_action_revision() -> None:
-    text = (ROOT / ".github/actions/review/action.yml").read_text(encoding="utf-8")
-    assert "repository: ${{ github.action_repository || github.repository }}" in text
-    assert "ref: ${{ inputs.runtime_ref || github.action_ref || github.workflow_sha }}" in text
+def test_sayagaki_review_caller_points_at_github_workflows() -> None:
+    text = (ROOT / ".github/workflows/review.yml").read_text(encoding="utf-8")
+    assert "DataKnifeAI/github-workflows/.github/workflows/reusable-sayagaki-review.yml" in text
+    assert "sayagaki_ref:" in text
+    assert not (ROOT / ".github/workflows/reusable-review.yml").exists()
+    assert not (ROOT / ".github/actions/review/action.yml").exists()
+
+
+@pytest.mark.skipif(not WORKFLOWS_ROOT.is_dir(), reason="sibling github-workflows checkout")
+def test_reusable_workflow_delegates_to_composite_action() -> None:
+    text = (
+        WORKFLOWS_ROOT / ".github/workflows/reusable-sayagaki-review.yml"
+    ).read_text(encoding="utf-8")
+    assert "uses: ./.github/actions/sayagaki-review" in text
+    assert "run:" not in text
+
+
+@pytest.mark.skipif(not WORKFLOWS_ROOT.is_dir(), reason="sibling github-workflows checkout")
+def test_composite_action_invokes_package_cli_only() -> None:
+    text = (
+        WORKFLOWS_ROOT / ".github/actions/sayagaki-review/action.yml"
+    ).read_text(encoding="utf-8")
+    assert "python3 - <<" not in text
+    assert "python - <<" not in text
+    assert "curl " not in text
+    for sub in (
+        "github-install",
+        "github-check-config",
+        "github-review",
+        "github-publish",
+    ):
+        assert sub in text
+        assert "sayagaki" in text
+    assert "github.event.repository.default_branch" not in text
+    assert "run: |" not in text
+
+
+@pytest.mark.skipif(not WORKFLOWS_ROOT.is_dir(), reason="sibling github-workflows checkout")
+def test_composite_action_checks_out_sayagaki_before_head() -> None:
+    text = (
+        WORKFLOWS_ROOT / ".github/actions/sayagaki-review/action.yml"
+    ).read_text(encoding="utf-8")
+    assert "repository: ${{ inputs.sayagaki_repository }}" in text
+    assert "ref: ${{ inputs.sayagaki_ref }}" in text
     head = text.index("ref: ${{ github.event.pull_request.head.sha || github.sha }}")
     publisher = text.index("path: sayagaki-publisher")
     assert head < publisher

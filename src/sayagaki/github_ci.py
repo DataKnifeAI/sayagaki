@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -20,6 +21,53 @@ def require_publisher() -> None:
     helper = getattr(approval, "publish_github_review", None)
     if helper is None:
         raise ImportError("sayagaki.approval.publish_github_review is missing from the publisher")
+
+
+def github_install() -> int:
+    """Install the trusted Sayagaki publisher checkout (editable) and verify the CLI."""
+    path = os.environ.get("SAYAGAKI_PUBLISHER_PATH", "").strip()
+    if not path:
+        print("Set SAYAGAKI_PUBLISHER_PATH to the trusted Sayagaki publisher checkout.")
+        return 1
+    publisher = Path(path).resolve()
+    if not (publisher / "pyproject.toml").is_file():
+        print(f"Publisher checkout is missing pyproject.toml: {publisher}")
+        return 1
+    if not _pip_available():
+        subprocess.run([sys.executable, "-m", "ensurepip", "--upgrade"], check=True)
+    subprocess.run(
+        [sys.executable, "-m", "pip", "install", "-e", str(publisher)],
+        check=True,
+    )
+    subprocess.run(
+        [sys.executable, "-m", "sayagaki", "github-review", "--help"],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    require_publisher()
+    return 0
+
+
+def github_check_config() -> int:
+    """Require hosted reviewer URL and token before a review job calls the service."""
+    url = os.environ.get("SAYAGAKI_URL", "").strip()
+    token = os.environ.get("SAYAGAKI_API_TOKEN", "").strip()
+    if not url or not token:
+        print("Set SAYAGAKI_URL and SAYAGAKI_API_TOKEN before the review job can run.")
+        return 1
+    return 0
+
+
+def _pip_available() -> bool:
+    try:
+        subprocess.run(
+            [sys.executable, "-m", "pip", "--version"],
+            check=True,
+            capture_output=True,
+        )
+        return True
+    except subprocess.CalledProcessError:
+        return False
 
 
 def github_review() -> int:

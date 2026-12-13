@@ -2,6 +2,18 @@
 
 Sayagaki runs in the cluster. GitHub Actions runners send the pull request diff to that service. The runner does not hold the model key.
 
+## Surfaces
+
+Review runs through three entry points; they share one engine and appraisal contract:
+
+| Surface | Use | CI? |
+|---------|-----|-----|
+| **CLI** | `sayagaki review` on a local git checkout (models on the host or gates-only) | GitHub Actions use sibling `sayagaki github-*` commands that call the **hosted API** and GitHub publish helpers — not a second review implementation |
+| **API** | `POST /v1/review` on the cluster Deployment (`sayagaki serve`) | Primary path for pull request automation |
+| **MCP** | `sayagaki mcp` for IDE and agents | Not used in CI |
+
+For development, run `sayagaki review` in the repo you are changing. In CI, workflows in [DataKnifeAI/github-workflows](https://github.com/DataKnifeAI/github-workflows) only check out git, install a **pinned** Sayagaki ref for trusted `github-publish` helpers, set `SAYAGAKI_URL` / `SAYAGAKI_API_TOKEN`, and invoke CLI subcommands (`github-review` → hosted API, `github-publish` → GitHub REST). They do not embed review, diff, or model logic in YAML.
+
 ## Cluster
 
 Target **nprd-apps**. Review jobs and runners stay off prd, the same split as the ARC reinstall plan.
@@ -55,20 +67,19 @@ on:
 
 jobs:
   review:
-    uses: DataKnifeAI/sayagaki/.github/workflows/reusable-review.yml@main
+    uses: DataKnifeAI/github-workflows/.github/workflows/reusable-sayagaki-review.yml@v1
     secrets:
       SAYAGAKI_API_TOKEN: ${{ secrets.SAYAGAKI_API_TOKEN }}
     with:
+      sayagaki_ref: v0.1.0
       review_drafts: ${{ vars.SAYAGAKI_REVIEW_DRAFTS == 'true' }}
 ```
 
 Draft review is off by default. Set `SAYAGAKI_REVIEW_DRAFTS=true` to review drafts. Fork pull requests stay skipped. When draft review is off, a draft is reviewed after it is marked ready, if the caller listens for `ready_for_review`.
 
-The composite action is `DataKnifeAI/sayagaki/.github/actions/review@main` when a caller wants the review step inside its own job. Pin the action to a ref that contains the publisher helpers you trust, for example `@main` or a release tag. The action checks out `github.action_repository` at that action ref into `sayagaki-publisher`, installs Sayagaki from there, and checks out the pull request head separately with `fetch-depth: 0` only to collect the diff. Appraisal JSON goes to the hosted reviewer; `python -m sayagaki github-review` and `python -m sayagaki github-publish` always run from the pinned publisher checkout, not from the reviewed pull request head. Override `runtime_ref` only when you intentionally want a different publisher revision. Do not check out GitHub's merge ref before calling the action; a mismatched tree would label the appraisal with `head_sha` while diffing another commit.
+The composite action is `DataKnifeAI/github-workflows/.github/actions/sayagaki-review@v1` when a caller wants the review step inside its own job. Pin the action to a workflows ref you trust, and set `sayagaki_ref` to a Sayagaki release tag or branch that defines `publish_github_review`. The action checks out that Sayagaki ref into `sayagaki-publisher`, installs Sayagaki from there, and checks out the pull request head separately with `fetch-depth: 0` only to collect the diff. Appraisal JSON goes to the hosted reviewer; `python -m sayagaki github-review` and `python -m sayagaki github-publish` always run from the pinned publisher checkout, not from the reviewed pull request head. Do not check out GitHub's merge ref before calling the action; a mismatched tree would label the appraisal with `head_sha` while diffing another commit.
 
-The reusable workflow uses the same split: it checks out `job.workflow_repository` at `job.workflow_sha` for the publisher, and the pull request head for the diff. Callers pin the reusable workflow ref; that ref is the publisher revision.
-
-These review workflows currently live in this repository. After this lands, move the reusable workflow and composite action into `DataKnifeAI/github-workflows` so callers pin that shared revision.
+The reusable workflow in `DataKnifeAI/github-workflows` uses the same composite action: trusted `sayagaki_ref` for the publisher install, pull request head for the diff. Pin the reusable workflow ref (for example `@v1`) on callers; set `sayagaki_ref` to the Sayagaki revision you trust.
 
 If the review image is rolled back after a two-scout failure, the older binary can reuse a stored incomplete same-head block and can treat that failed head as an incremental CLI baseline. Clear or reappraise those `.sayagaki` / hosted state records before trusting a downgraded reader.
 

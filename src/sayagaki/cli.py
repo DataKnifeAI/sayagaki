@@ -36,6 +36,14 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="0.0.0.0")
     serve.add_argument("--port", type=int, default=8080)
 
+    sub.add_parser(
+        "github-install",
+        help="Install the trusted publisher checkout and verify GitHub review helpers",
+    )
+    sub.add_parser(
+        "github-check-config",
+        help="Require SAYAGAKI_URL and SAYAGAKI_API_TOKEN for review jobs",
+    )
     sub.add_parser("github-review", help="Send the checked-out diff to the hosted reviewer")
     sub.add_parser("github-publish", help="Submit the hosted appraisal as a GitHub review")
     return parser
@@ -47,6 +55,14 @@ def main(argv: list[str] | None = None) -> int:
         from sayagaki.server import serve
 
         return serve(args.host, args.port)
+    if args.command == "github-install":
+        from sayagaki.github_ci import github_install
+
+        return github_install()
+    if args.command == "github-check-config":
+        from sayagaki.github_ci import github_check_config
+
+        return github_check_config()
     if args.command == "github-review":
         from sayagaki.github_ci import github_review
 
