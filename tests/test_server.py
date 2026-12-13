@@ -140,7 +140,8 @@ def test_client_truncated_flag_is_stored(tmp_path: Path, monkeypatch) -> None:
     assert status == 200
     payload = json.loads(raw)
     assert payload["truncated"] is True
-    state = json.loads((tmp_path / "DataKnifeAI-sayagaki" / "state.json").read_text(encoding="utf-8"))
+    state_path = tmp_path / "DataKnifeAI-sayagaki" / "state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
     record = next(iter(state["reviews"].values()))
     assert record["truncated"] is True
 
