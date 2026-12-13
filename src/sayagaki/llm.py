@@ -25,13 +25,11 @@ def extract_json(text: str) -> dict[str, Any]:
     if raw.startswith("```"):
         raw = re.sub(r"^```(?:json)?\s*", "", raw)
         raw = re.sub(r"\s*```$", "", raw)
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        match = re.search(r"\{.*\}", raw, flags=re.S)
-        if not match:
-            raise
-        data = json.loads(match.group(0))
+        raw = raw.strip()
+    decoder = json.JSONDecoder()
+    data, end = decoder.raw_decode(raw)
+    if raw[end:].strip():
+        raise ValueError("model response was not one JSON object")
     if not isinstance(data, dict):
         raise ValueError("model response was not a JSON object")
     return data

@@ -95,6 +95,28 @@ def _rank(severity: str) -> int:
     return {"info": 0, "minor": 1, "major": 2, "critical": 3}.get(severity, 1)
 
 
+def _incomplete_coverage(call_a: ModelCall, call_b: ModelCall) -> Finding:
+    failed = []
+    if not call_a.ok:
+        failed.append(f"Scout A: {call_a.error or 'unparseable reply'}")
+    if not call_b.ok:
+        failed.append(f"Scout B: {call_b.error or 'unparseable reply'}")
+    return Finding(
+        path="sayagaki",
+        line=1,
+        severity="major",
+        category="coverage",
+        title="Incomplete scout coverage",
+        detail=(
+            "A scout reply was missing, failed, or unparseable. "
+            "Incomplete scout coverage is not a clean appraisal."
+        ),
+        evidence="; ".join(failed)[:240],
+        source="gate",
+        blocking=True,
+    )
+
+
 def apply_adjudication(disputed: list[Finding], payload: dict) -> list[Finding]:
     decisions = payload.get("findings") if isinstance(payload, dict) else None
     if not isinstance(decisions, list):
@@ -217,6 +239,9 @@ def run_review(
                 notes.append(f"Scout A failed: {call_a.error}")
             if not call_b.ok:
                 notes.append(f"Scout B failed: {call_b.error}")
+            if not call_a.ok or not call_b.ok:
+                findings.append(_incomplete_coverage(call_a, call_b))
+                notes.append("Incomplete scout coverage is not a clean appraisal.")
             confirmed, disputed = merge_scouts(scout_a, scout_b)
             needs_judge = [item for item in disputed if item.severity in BLOCKING] or [
                 item for item in confirmed if item.severity in BLOCKING
