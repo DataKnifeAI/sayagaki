@@ -181,6 +181,35 @@ def _drop_closed(
     return kept
 
 
+def replay_stored_review(settings: Settings, diff: ReviewDiff) -> Appraisal | None:
+    """Return the committed appraisal for this head without a model round."""
+    if not diff.head_sha:
+        return None
+    state = load_state(settings.state_path)
+    key = review_key(diff.branch, diff.base_ref)
+    previous = prior_review(state, key)
+    if int(previous.get("rounds") or 0) <= 0:
+        return None
+    if str(previous.get("last_head") or "") != diff.head_sha:
+        return None
+    appraisal = _cached_appraisal(previous, diff)
+    notes = list(appraisal.notes)
+    notes.insert(0, "Replayed the stored appraisal for this head.")
+    return Appraisal(
+        verdict=appraisal.verdict,
+        summary=appraisal.summary,
+        findings=appraisal.findings,
+        calls=[],
+        round=appraisal.round,
+        incremental=appraisal.incremental,
+        truncated=appraisal.truncated,
+        base_ref=appraisal.base_ref,
+        head_sha=appraisal.head_sha,
+        branch=appraisal.branch,
+        notes=notes,
+    )
+
+
 def run_review(
     settings: Settings,
     diff: ReviewDiff,

@@ -26,6 +26,8 @@ The deploy job reads the project file variable `SAYAGAKI_CONFIG` and the kubecon
 
 The manual install below is the first-time path. Later operator updates come from that pipeline.
 
+**Rollout quiesce:** The GitLab deploy job rolls the review image and waits for Kubernetes rollout. It does not serialize writers on the review volume. Before upgrading hosted review logic, scale the review Deployment to zero (or otherwise confirm no old pods are writing) so a stale process cannot overwrite `state.json` after the new revision starts. The operator clamps review replicas to at least one, so flipping replicas in the CR alone is not a safe quiesce—pause writers on the shared volume explicitly.
+
 1. Build and publish `harbor.dataknife.net/library/sayagaki:0.1.0` and `harbor.dataknife.net/library/sayagaki-operator:0.1.0`.
 2. Put `harbor-registry-secret` in `sayagaki-system` and `sayagaki`.
 3. Install the operator:
@@ -85,7 +87,7 @@ The reusable workflow in `DataKnifeAI/github-workflows` uses the same composite 
 
 If the review image is rolled back after a two-scout failure, the older binary can reuse a stored incomplete same-head block and can treat that failed head as an incremental CLI baseline. Clear or reappraise those `.sayagaki` / hosted state records before trusting a downgraded reader.
 
-On `synchronize`, the GitHub client retries once with `again` when the hosted reviewer returns a round-limit error. A new head commit advances rounds in review state; the override is for a push on an already-limited branch, not a substitute for `workflow_dispatch` with `again` on a same-head manual rerun. Follow-up work in the review service may reset rounds when the head SHA changes instead of widening the client override.
+Per-head round limits apply on every event, including `synchronize`. Pass `AGAIN=true` only on `workflow_dispatch` (or an explicit manual rerun) when another paid model round is intended. If a job stops after a round-limit response but hosted state already holds the committed appraisal for the same head—for example the HTTP response was lost after the service charged a round—run `sayagaki github-review --replay` (or `GET /v1/review?repository=...&branch=...&base_ref=...&head_sha=...`) to fetch that JSON without requesting a new round. Replay does not repair a missing GitHub review post; it only returns stored state.
 
 The publisher checks that the appraisal `head_sha` matches the event head before submission. It does not retract an older change request if a later run approves the same revision, and delayed jobs can still post out of order. Repositories that gate merge on required checks should treat the job outcome as authoritative, not only the latest GitHub review event.
 
@@ -103,6 +105,6 @@ A model review stops before the call when any of these is already used:
 | Model reviews for one repository in a rolling day | 8 |
 | Diff size sent to the models | 48000 characters |
 
-Gates-only and an empty diff do not spend a model review. A capped hosted review returns HTTP 429. The ledger is stored beside review state, so a restart does not reset the hour or day count.
+Gates-only and an empty diff do not spend a model review. A capped hosted review returns HTTP 429. The ledger is stored beside review state, so a restart does not reset the hour or day count. Spend caps are an operator concern: advisory and hosted GitHub traffic can share one ledger on the review volume, so heavy pre-PR MCP use can consume allowance before pull request reviews run.
 
 Fork pull requests do not receive `SAYAGAKI_API_TOKEN`, so the review job runs only for branches in this repository.

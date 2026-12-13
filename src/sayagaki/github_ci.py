@@ -73,7 +73,7 @@ def _pip_available() -> bool:
         return False
 
 
-def github_review() -> int:
+def github_review(*, replay: bool = False) -> int:
     require_publisher()
     url = os.environ.get("SAYAGAKI_URL", "").strip()
     token = os.environ.get("SAYAGAKI_API_TOKEN", "").strip()
@@ -115,37 +115,33 @@ def github_review() -> int:
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
     }
-    retry_sync = os.environ.get("GITHUB_EVENT_ACTION") == "synchronize"
+    replay = replay or os.environ.get("REPLAY", "false").lower() == "true"
     again = os.environ.get("AGAIN", "false").lower() == "true"
-    body = ""
-    while True:
-        payload["again"] = again
-        request = urllib.request.Request(
-            endpoint,
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
+    payload["again"] = again
+    if replay:
+        payload["replay"] = True
+    request = urllib.request.Request(
+        endpoint,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response:
+            body = response.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
         try:
-            with urllib.request.urlopen(request, timeout=180) as response:
-                body = response.read().decode("utf-8")
-            break
-        except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", errors="replace")
-            if retry_sync and not again and "review rounds" in body:
-                again = True
-                continue
-            try:
-                err_data = json.loads(body)
-            except json.JSONDecodeError:
-                err_data = None
-            if isinstance(err_data, dict) and str(err_data.get("verdict") or "") == "error":
-                review_path.unlink(missing_ok=True)
-                print(err_data.get("summary") or body)
-                return 1
-            review_path.write_text(body, encoding="utf-8")
-            print(body)
+            err_data = json.loads(body)
+        except json.JSONDecodeError:
+            err_data = None
+        if isinstance(err_data, dict) and str(err_data.get("verdict") or "") == "error":
+            review_path.unlink(missing_ok=True)
+            print(err_data.get("summary") or body)
             return 1
+        review_path.write_text(body, encoding="utf-8")
+        print(body)
+        return 1
 
     data = json.loads(body)
     pr_head = os.environ.get("PR_HEAD_SHA", "").strip()

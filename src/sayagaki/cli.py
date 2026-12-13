@@ -44,7 +44,14 @@ def _parser() -> argparse.ArgumentParser:
         "github-check-config",
         help="Require SAYAGAKI_URL and SAYAGAKI_API_TOKEN for review jobs",
     )
-    sub.add_parser("github-review", help="Send the checked-out diff to the hosted reviewer")
+    github_review_cmd = sub.add_parser(
+        "github-review", help="Send the checked-out diff to the hosted reviewer"
+    )
+    github_review_cmd.add_argument(
+        "--replay",
+        action="store_true",
+        help="Return the stored appraisal for this head without a new model round",
+    )
     sub.add_parser("github-publish", help="Submit the hosted appraisal as a GitHub review")
     return parser
 
@@ -66,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "github-review":
         from sayagaki.github_ci import github_review
 
-        return github_review()
+        return github_review(replay=bool(args.replay))
     if args.command == "github-publish":
         from sayagaki.github_ci import github_publish
 

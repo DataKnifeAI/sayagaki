@@ -6,7 +6,7 @@ from sayagaki.config import Settings
 from sayagaki.diff import ReviewDiff
 from sayagaki.fingerprint import fingerprint_for, stamp
 from sayagaki.models import Finding, ModelCall
-from sayagaki.review import RoundLimit, merge_scouts, run_review
+from sayagaki.review import RoundLimit, merge_scouts, replay_stored_review, run_review
 from sayagaki.store import coverage_checkpoint, load_state, prior_review, save_state
 
 
@@ -153,6 +153,18 @@ def test_round_limit(tmp_path: Path) -> None:
     except RoundLimit:
         return
     raise AssertionError("third round should stop")
+
+
+def test_replay_stored_review_returns_committed_head(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    first = run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    replayed = replay_stored_review(settings, diff)
+    assert replayed is not None
+    assert replayed.verdict == first.verdict
+    assert replayed.round == first.round
+    assert replayed.notes[0].startswith("Replayed the stored appraisal")
 
 
 def test_same_head_skips_a_second_model_review(tmp_path: Path) -> None:
