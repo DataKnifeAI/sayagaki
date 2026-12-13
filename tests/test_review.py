@@ -434,6 +434,48 @@ def test_unavailable_adjudicator_keeps_disputed_blockers(tmp_path: Path) -> None
     assert any(item.blocking and item.severity == "major" for item in appraisal.findings)
 
 
+def test_gates_only_does_not_carry_prior_model_findings(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    save_state(
+        settings.state_path,
+        {
+            "reviews": {
+                "work|main": {
+                    "rounds": 1,
+                    "last_head": "aaa",
+                    "closed": [],
+                    "findings": [
+                        {
+                            "path": "cart.py",
+                            "line": 4,
+                            "severity": "major",
+                            "category": "correctness",
+                            "title": "Total ignores tax",
+                            "detail": "",
+                            "evidence": "",
+                            "fingerprint": "fp-open-bug",
+                            "blocking": True,
+                        }
+                    ],
+                    "coverage_complete": True,
+                }
+            }
+        },
+    )
+    appraisal = run_review(
+        settings,
+        _diff(tmp_path),
+        None,
+        verify=False,
+        gates_only=True,
+        again=False,
+    )
+    assert appraisal.verdict == "comment"
+    assert appraisal.findings == []
+    stored = prior_review(load_state(settings.state_path), "work|main")
+    assert stored.get("findings")[0]["fingerprint"] == "fp-open-bug"
+
+
 def test_incomplete_coverage_does_not_keep_an_incremental_checkpoint() -> None:
     assert coverage_checkpoint({"last_head": "abc", "coverage_complete": False}) is None
     assert coverage_checkpoint({"last_head": "abc"}) is None

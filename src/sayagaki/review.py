@@ -316,7 +316,8 @@ def run_review(
 
     closed = set(previous.get("closed") or [])
     findings = stamp(findings)
-    findings = carry_forward_open(previous, findings, coverage_complete_now=covered)
+    if not gates_only:
+        findings = carry_forward_open(previous, findings, coverage_complete_now=covered)
     findings = _drop_closed(findings, closed, diff.paths)
     blocking = [item for item in findings if item.blocking]
     verdict = "request_changes" if blocking else "comment"
@@ -332,6 +333,7 @@ def run_review(
     else:
         lock_head = str(previous.get("last_head") or "")
         lock_rounds = int(previous.get("rounds") or 0)
+        lock_revision = int(previous.get("revision") or 0)
         record = review_record(
             previous,
             head_sha=diff.head_sha,
@@ -346,6 +348,7 @@ def run_review(
             record,
             expect_last_head=lock_head,
             expect_rounds=lock_rounds,
+            expect_revision=lock_revision,
         ):
             round_no = int(record.get("rounds") or 1)
         else:

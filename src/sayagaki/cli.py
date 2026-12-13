@@ -35,6 +35,9 @@ def _parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="Host the review API for cluster runners")
     serve.add_argument("--host", default="0.0.0.0")
     serve.add_argument("--port", type=int, default=8080)
+
+    sub.add_parser("github-review", help="Send the checked-out diff to the hosted reviewer")
+    sub.add_parser("github-publish", help="Submit the hosted appraisal as a GitHub review")
     return parser
 
 
@@ -44,6 +47,14 @@ def main(argv: list[str] | None = None) -> int:
         from sayagaki.server import serve
 
         return serve(args.host, args.port)
+    if args.command == "github-review":
+        from sayagaki.github_ci import github_review
+
+        return github_review()
+    if args.command == "github-publish":
+        from sayagaki.github_ci import github_publish
+
+        return github_publish()
     try:
         repo = find_repo(Path(args.repo).resolve())
     except GitError as exc:

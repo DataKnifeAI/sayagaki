@@ -21,23 +21,13 @@ inputs:
     required: false
     default: "true"
   runtime_ref:
-    description: Git ref that supplies the GitHub publisher helpers. Defaults to the action ref or main.
+    description: Git ref that supplies the GitHub publisher helpers. Defaults to the action ref.
     required: false
     default: ""
 
 runs:
   using: composite
   steps:
-    - name: Resolve publisher ref
-      id: publisher
-      shell: bash
-      run: |
-        ref="${{ inputs.runtime_ref || github.action_ref }}"
-        if [ -z "$ref" ]; then
-          ref="main"
-        fi
-        echo "ref=$ref" >> "$GITHUB_OUTPUT"
-
     - uses: actions/checkout@v4
       with:
         fetch-depth: 0
@@ -45,8 +35,9 @@ runs:
 
     - uses: actions/checkout@v4
       with:
+        repository: ${{ github.action_repository || github.repository }}
         path: sayagaki-publisher
-        ref: ${{ steps.publisher.outputs.ref }}
+        ref: ${{ inputs.runtime_ref || github.action_ref || github.workflow_sha }}
 
     - uses: actions/setup-python@v5
       with:
@@ -54,12 +45,20 @@ runs:
 
     - name: Install Sayagaki publisher
       shell: bash
+      env:
+        ACTION_REPOSITORY: ${{ github.action_repository }}
+        ACTION_REF: ${{ inputs.runtime_ref || github.action_ref || github.workflow_sha }}
       run: |
         set -euo pipefail
+        if [ -z "$ACTION_REF" ]; then
+          echo "Publisher ref is missing. Pin the review action to a revision that defines it."
+          exit 1
+        fi
         if ! python3 -m pip --version >/dev/null 2>&1; then
           python3 -m ensurepip --upgrade
         fi
         python3 -m pip install -e "${GITHUB_WORKSPACE}/sayagaki-publisher"
+        python3 -m sayagaki github-review --help >/dev/null
 
     - name: Require the hosted reviewer
       shell: bash
@@ -84,73 +83,7 @@ runs:
         HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
         REVIEW_JSON: ${{ runner.temp }}/sayagaki-review.json
-        REVIEW_DIFF: ${{ runner.temp }}/sayagaki.diff
-      run: |
-        set -euo pipefail
-        rm -f "$REVIEW_JSON"
-        git fetch origin "$BASE_REF"
-        git diff --no-color "origin/${BASE_REF}...HEAD" > "$REVIEW_DIFF"
-        python3 - <<'PY'
-        import json, os, urllib.error, urllib.request
-        from pathlib import Path
-
-        review_path = Path(os.environ["REVIEW_JSON"])
-        payload = {
-            "repository": os.environ.get("GITHUB_REPOSITORY", "local"),
-            "branch": os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME") or "HEAD",
-            "base_ref": f"origin/{os.environ['BASE_REF']}",
-            "head_sha": os.environ.get("HEAD_SHA", "unknown"),
-            "diff": Path(os.environ["REVIEW_DIFF"]).read_text(encoding="utf-8"),
-            "json": True,
-        }
-        url = os.environ["SAYAGAKI_URL"].rstrip("/") + "/v1/review"
-        headers = {
-            "Authorization": f"Bearer {os.environ['SAYAGAKI_API_TOKEN']}",
-            "Content-Type": "application/json",
-        }
-        retry_sync = os.environ.get("GITHUB_EVENT_ACTION") == "synchronize"
-        again = os.environ.get("AGAIN", "false").lower() == "true"
-        body = ""
-        while True:
-            payload["again"] = again
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers=headers,
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=180) as resp:
-                    body = resp.read().decode("utf-8")
-                break
-            except urllib.error.HTTPError as exc:
-                body = exc.read().decode("utf-8", errors="replace")
-                if retry_sync and not again and "review rounds" in body:
-                    again = True
-                    continue
-                review_path.write_text(body, encoding="utf-8")
-                print(body)
-                raise SystemExit(1)
-        data = json.loads(body)
-        pr_head = os.environ.get("PR_HEAD_SHA", "").strip()
-        appraisal_head = str(data.get("head_sha") or "").strip()
-        if (
-            pr_head
-            and appraisal_head
-            and appraisal_head != "unknown"
-            and pr_head != appraisal_head
-        ):
-            print(
-                f"Appraisal is for {appraisal_head[:12]} but the pull request head is {pr_head[:12]}."
-            )
-            raise SystemExit(1)
-        review_path.write_text(body, encoding="utf-8")
-        print(data.get("summary") or body)
-        for item in data.get("findings") or []:
-            print(f"{item.get('severity')} {item.get('path')}:{item.get('line')} {item.get('title')}")
-        if data.get("verdict") == "request_changes":
-            raise SystemExit(2)
-        PY
+      run: python3 -m sayagaki github-review
 
     - name: Submit the pull request review
       if: >-
@@ -165,45 +98,4 @@ runs:
         PR_NUMBER: ${{ github.event.pull_request.number }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         REVIEW_JSON: ${{ runner.temp }}/sayagaki-review.json
-      run: |
-        if [ ! -s "$REVIEW_JSON" ]; then
-          echo "No appraisal payload to submit."
-          exit 0
-        fi
-        python3 - <<'PY'
-        import json
-        import os
-        import urllib.error
-        import urllib.request
-        from pathlib import Path
-        from sayagaki.approval import publish_github_review
-
-        data = json.loads(Path(os.environ["REVIEW_JSON"]).read_text(encoding="utf-8"))
-        label, payload, kind = publish_github_review(
-            data,
-            approve=os.environ.get("APPROVE", "true").lower() == "true",
-            pr_head_sha=os.environ.get("PR_HEAD_SHA", ""),
-        )
-        print(label)
-        repo = os.environ["GITHUB_REPOSITORY"]
-        number = os.environ["PR_NUMBER"]
-        headers = {
-            "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
-            "Accept": "application/vnd.github+json",
-            "Content-Type": "application/json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        }
-        if kind == "review":
-            url = f"https://api.github.com/repos/{repo}/pulls/{number}/reviews"
-        else:
-            url = f"https://api.github.com/repos/{repo}/issues/{number}/comments"
-        req = urllib.request.Request(
-            url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                resp.read()
-        except urllib.error.HTTPError as exc:
-            print(exc.read().decode("utf-8", errors="replace"))
-            raise SystemExit(1)
-        PY
+      run: python3 -m sayagaki github-publish

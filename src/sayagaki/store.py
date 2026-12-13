@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +46,29 @@ def load_state(path: Path) -> dict[str, Any]:
 
 def save_state(path: Path, state: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+@contextmanager
+def state_lock(path: Path) -> Iterator[None]:
+    """Exclusive lock for the review-state file across hosted threads and CLI processes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(path.name + ".lock")
+    with lock_path.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def record_revision(previous: dict[str, Any]) -> int:
+    try:
+        return int(previous.get("revision") or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def prior_review(state: dict[str, Any], key: str) -> dict[str, Any]:
@@ -163,6 +188,7 @@ def review_record(
         "verdict": "request_changes" if any(item.blocking for item in stored) else "comment",
         "summary": summary,
         "coverage_complete": bool(coverage_complete),
+        "revision": record_revision(previous),
     }
 
 
@@ -173,13 +199,22 @@ def save_review_record(
     *,
     expect_last_head: str,
     expect_rounds: int,
+    expect_revision: int | None = None,
 ) -> bool:
-    state = load_state(path)
-    current = prior_review(state, key)
-    if str(current.get("last_head") or "") != expect_last_head:
-        return False
-    if int(current.get("rounds") or 0) != expect_rounds:
-        return False
-    state.setdefault("reviews", {})[key] = record
-    save_state(path, state)
-    return True
+    with state_lock(path):
+        state = load_state(path)
+        current = prior_review(state, key)
+        if str(current.get("last_head") or "") != expect_last_head:
+            return False
+        if int(current.get("rounds") or 0) != expect_rounds:
+            return False
+        current_revision = record_revision(current)
+        if expect_revision is not None and current_revision != expect_revision:
+            return False
+        stored = dict(record)
+        stored["revision"] = current_revision + 1
+        reviews = dict(state.get("reviews") or {})
+        reviews[key] = stored
+        state["reviews"] = reviews
+        save_state(path, state)
+        return True
