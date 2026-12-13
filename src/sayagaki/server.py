@@ -146,6 +146,10 @@ def review_request(
     except RuntimeError as exc:
         return 502, json.dumps({"error": str(exc)}) + "\n", "application/json"
 
+    if appraisal.verdict == "error":
+        if as_json:
+            return 409, render_json(appraisal), "application/json"
+        return 409, render_markdown(appraisal), "text/markdown; charset=utf-8"
     if as_json:
         return 200, render_json(appraisal), "application/json"
     return 200, render_markdown(appraisal), "text/markdown; charset=utf-8"

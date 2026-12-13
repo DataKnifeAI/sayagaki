@@ -155,6 +155,8 @@ def github_review() -> int:
         print(f"{item.get('severity')} {item.get('path')}:{item.get('line')} {item.get('title')}")
     if data.get("verdict") == "request_changes":
         return 2
+    if data.get("verdict") not in {"comment", ""}:
+        return 1
     return 0
 
 
@@ -197,11 +199,18 @@ def github_publish() -> int:
     return 0
 
 
+def _review_repo() -> Path:
+    """Git cwd for the pull request checkout, not the publisher process directory."""
+    raw = (os.environ.get("GITHUB_WORKSPACE") or os.environ.get("REVIEW_REPO") or "").strip()
+    return Path(raw) if raw else Path.cwd()
+
+
 def _git(*args: str) -> str:
     completed = subprocess.run(
         ["git", *args],
         check=True,
         capture_output=True,
         text=True,
+        cwd=_review_repo(),
     )
     return completed.stdout.strip()

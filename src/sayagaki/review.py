@@ -27,6 +27,10 @@ class RoundLimit(RuntimeError):
     """Raised when the branch already used its review rounds."""
 
 
+def _scout_schema_ok(payload: dict) -> bool:
+    return isinstance(payload, dict) and isinstance(payload.get("findings"), list)
+
+
 def _findings_from_payload(payload: dict, source: str) -> list[Finding]:
     items = payload.get("findings") if isinstance(payload, dict) else None
     if not isinstance(items, list):
@@ -244,6 +248,12 @@ def run_review(
                 )
                 payload_a, call_a = future_a.result()
                 payload_b, call_b = future_b.result()
+            if call_a.ok and not _scout_schema_ok(payload_a):
+                call_a.ok = False
+                call_a.error = call_a.error or "scout reply missing findings list"
+            if call_b.ok and not _scout_schema_ok(payload_b):
+                call_b.ok = False
+                call_b.error = call_b.error or "scout reply missing findings list"
             calls.extend([call_a, call_b])
             incomplete = not call_a.ok or not call_b.ok
             adjudication_ok = True
@@ -353,6 +363,8 @@ def run_review(
             round_no = int(record.get("rounds") or 1)
         else:
             notes.append("Concurrent review changed state; this appraisal was not stored.")
+            verdict = "error"
+            summary = "Concurrent review changed state; this appraisal was not stored."
             round_no = int(
                 prior_review(load_state(settings.state_path), key).get("rounds") or lock_rounds or 1
             )

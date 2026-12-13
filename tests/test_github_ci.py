@@ -103,6 +103,23 @@ def test_composite_action_checks_out_sayagaki_before_head() -> None:
     assert head < publisher
 
 
+def test_git_runs_in_github_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cwd"] = kwargs.get("cwd")
+        class Result:
+            stdout = "deadbeef\n"
+        return Result()
+
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr("sayagaki.github_ci.subprocess.run", fake_run)
+    from sayagaki.github_ci import _git
+
+    assert _git("rev-parse", "HEAD") == "deadbeef"
+    assert seen["cwd"] == tmp_path
+
+
 def test_github_review_rejects_mismatched_checkout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

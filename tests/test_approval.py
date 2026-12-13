@@ -44,6 +44,7 @@ def test_blocking_finding_requests_changes() -> None:
 
 def test_error_payload_does_not_approve() -> None:
     assert review_event({"error": "model key is not configured"}) is None
+    assert review_event({"verdict": "error", "findings": []}) is None
 
 
 def test_publish_binds_commit_id() -> None:

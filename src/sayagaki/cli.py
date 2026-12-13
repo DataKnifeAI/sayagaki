@@ -141,7 +141,11 @@ def main(argv: list[str] | None = None) -> int:
 
     text = render_json(appraisal) if args.json else render_markdown(appraisal)
     sys.stdout.write(text)
-    return 2 if appraisal.verdict == "request_changes" else 0
+    if appraisal.verdict == "request_changes":
+        return 2
+    if appraisal.verdict == "error":
+        return 4
+    return 0
 
 
 if __name__ == "__main__":

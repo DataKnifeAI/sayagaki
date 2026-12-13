@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from sayagaki.config import Settings
 from sayagaki.diff import ReviewDiff
 from sayagaki.fingerprint import fingerprint_for, stamp
@@ -480,6 +482,30 @@ def test_incomplete_coverage_does_not_keep_an_incremental_checkpoint() -> None:
     assert coverage_checkpoint({"last_head": "abc", "coverage_complete": False}) is None
     assert coverage_checkpoint({"last_head": "abc"}) is None
     assert coverage_checkpoint({"last_head": "abc", "coverage_complete": True}) == "abc"
+
+
+def test_scout_reply_without_findings_list_is_incomplete(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"summary": "looks fine"}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    appraisal = run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    assert appraisal.verdict == "request_changes"
+    assert any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
+    review = prior_review(load_state(settings.state_path), "work|main")
+    assert review.get("coverage_complete") is False
+
+
+def test_lost_store_write_returns_error_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sayagaki.review.save_review_record", lambda *args, **kwargs: False)
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    appraisal = run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    assert appraisal.verdict == "error"
+    assert "not stored" in appraisal.summary
+    assert prior_review(load_state(settings.state_path), "work|main") == {}
 
 
 def test_merge_marks_consensus() -> None:
