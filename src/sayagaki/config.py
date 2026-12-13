@@ -28,10 +28,22 @@ class Settings:
     max_diff_chars: int
     max_rounds: int
     repo: Path
+    state_dir: Path | None = None
+    max_reviews_per_hour: int = 6
+    max_reviews_per_repo_per_day: int = 8
 
     @property
     def state_path(self) -> Path:
+        if self.state_dir is not None:
+            return self.state_dir / "state.json"
         return self.repo / ".sayagaki" / "state.json"
+
+    @property
+    def spend_path(self) -> Path:
+        if self.state_dir is not None:
+            # Hosted reviews keep one ledger beside the per-repository state dirs.
+            return self.state_dir.parent / "spend.json"
+        return self.repo / ".sayagaki" / "spend.json"
 
 
 def _toml(repo: Path) -> dict:
@@ -71,6 +83,12 @@ def load_settings(repo: Path) -> Settings:
     max_rounds_raw = os.environ.get("SAYAGAKI_MAX_ROUNDS", "").strip() or str(
         review.get("max_rounds") or "2"
     )
+    hour_raw = os.environ.get("SAYAGAKI_MAX_REVIEWS_PER_HOUR", "").strip() or str(
+        review.get("max_reviews_per_hour") or "6"
+    )
+    day_raw = os.environ.get("SAYAGAKI_MAX_REVIEWS_PER_REPO_PER_DAY", "").strip() or str(
+        review.get("max_reviews_per_repo_per_day") or "8"
+    )
     return Settings(
         api_key=api_key,
         base_url=os.environ.get("OPENAI_BASE_URL", DEFAULT_BASE_URL).strip() or DEFAULT_BASE_URL,
@@ -82,4 +100,14 @@ def load_settings(repo: Path) -> Settings:
         max_diff_chars=int(max_chars_raw),
         max_rounds=int(max_rounds_raw),
         repo=repo,
+        state_dir=_state_dir(),
+        max_reviews_per_hour=int(hour_raw),
+        max_reviews_per_repo_per_day=int(day_raw),
     )
+
+
+def _state_dir() -> Path | None:
+    raw = os.environ.get("SAYAGAKI_STATE_DIR", "").strip()
+    if not raw:
+        return None
+    return Path(raw)

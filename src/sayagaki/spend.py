@@ -1,0 +1,106 @@
+"""Review spend caps, counted from a ledger so a restart does not reset them.
+
+The shape follows Inferge's hourly act fuse and Pulseblade's pilot budget:
+a rolling hour cap for every model review, and a rolling day cap per repository.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+
+class SpendLimit(RuntimeError):
+    """Raised when a review would pass a spend cap."""
+
+
+def _now(now: datetime | None) -> datetime:
+    stamp = now or datetime.now(UTC)
+    if stamp.tzinfo is None:
+        return stamp.replace(tzinfo=UTC)
+    return stamp
+
+
+def load_ledger(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [item for item in data if isinstance(item, dict)]
+
+
+def save_ledger(path: Path, entries: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+
+
+def _parse(stamp: str) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+def spend_blocked(
+    path: Path,
+    *,
+    repository: str,
+    hour_limit: int,
+    day_limit: int,
+    now: datetime | None = None,
+) -> str | None:
+    stamp = _now(now)
+    entries = load_ledger(path)
+    hour_cutoff = stamp - timedelta(hours=1)
+    day_cutoff = stamp - timedelta(hours=24)
+    hour_used = 0
+    day_used = 0
+    for item in entries:
+        created = _parse(str(item.get("at") or ""))
+        if created is None:
+            continue
+        if created >= hour_cutoff:
+            hour_used += 1
+        if created >= day_cutoff and str(item.get("repository") or "") == repository:
+            day_used += 1
+    if hour_limit <= 0:
+        return "max_reviews_per_hour=0 (model review disabled)"
+    if hour_used >= hour_limit:
+        return f"{hour_used} model reviews in the last hour, cap {hour_limit}"
+    if day_limit <= 0:
+        return "max_reviews_per_repo_per_day=0 (model review disabled)"
+    if day_used >= day_limit:
+        return (
+            f"{day_used} model reviews for {repository} in the last day, cap {day_limit}"
+        )
+    return None
+
+
+def record_review(
+    path: Path, *, repository: str, head_sha: str, now: datetime | None = None
+) -> None:
+    stamp = _now(now)
+    entries = load_ledger(path)
+    cutoff = stamp - timedelta(hours=24)
+    kept = []
+    for item in entries:
+        created = _parse(str(item.get("at") or ""))
+        if created is not None and created >= cutoff:
+            kept.append(item)
+    kept.append(
+        {
+            "at": stamp.isoformat(),
+            "repository": repository,
+            "head_sha": head_sha,
+        }
+    )
+    save_ledger(path, kept)

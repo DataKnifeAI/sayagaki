@@ -1,0 +1,155 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: sayagakis.sayagaki.dataknife.ai
+spec:
+  group: sayagaki.dataknife.ai
+  names:
+    categories: []
+    kind: Sayagaki
+    plural: sayagakis
+    shortNames:
+    - sgk
+    singular: sayagaki
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for SayagakiSpec via `CustomResource`
+        properties:
+          spec:
+            description: Namespaced Sayagaki review service.
+            properties:
+              apiTokenSecretRef:
+                properties:
+                  key:
+                    default: token
+                    type: string
+                  name:
+                    type: string
+                required:
+                - name
+                type: object
+              image:
+                default: {}
+                properties:
+                  repository:
+                    nullable: true
+                    type: string
+                  tag:
+                    nullable: true
+                    type: string
+                type: object
+              imagePullSecret:
+                nullable: true
+                type: string
+              ingress:
+                default:
+                  enabled: false
+                properties:
+                  className:
+                    nullable: true
+                    type: string
+                  enabled:
+                    default: false
+                    type: boolean
+                  host:
+                    nullable: true
+                    type: string
+                type: object
+              models:
+                default: {}
+                properties:
+                  adjudicator:
+                    nullable: true
+                    type: string
+                  scoutA:
+                    nullable: true
+                    type: string
+                  scoutB:
+                    nullable: true
+                    type: string
+                type: object
+              openRouter:
+                default:
+                  baseUrl: https://openrouter.ai/api/v1
+                  secretRef:
+                    key: apiKey
+                    name: sayagaki-openrouter
+                properties:
+                  baseUrl:
+                    default: https://openrouter.ai/api/v1
+                    type: string
+                  secretRef:
+                    properties:
+                      key:
+                        default: apiKey
+                        type: string
+                      name:
+                        type: string
+                    required:
+                    - name
+                    type: object
+                required:
+                - secretRef
+                type: object
+              replicas:
+                default: 1
+                format: int32
+                type: integer
+              runners:
+                default: {}
+                description: GitHub runner attachment. The operator records the URLs runners should call. It does not install Actions Runner Controller.
+                properties:
+                  label:
+                    nullable: true
+                    type: string
+                type: object
+              storage:
+                default: {}
+                properties:
+                  size:
+                    nullable: true
+                    type: string
+                  storageClassName:
+                    nullable: true
+                    type: string
+                type: object
+            required:
+            - apiTokenSecretRef
+            type: object
+          status:
+            nullable: true
+            properties:
+              clusterUrl:
+                nullable: true
+                type: string
+              ingressUrl:
+                nullable: true
+                type: string
+              message:
+                nullable: true
+                type: string
+              phase:
+                nullable: true
+                type: string
+              runnerLabel:
+                nullable: true
+                type: string
+            type: object
+        required:
+        - spec
+        title: Sayagaki
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

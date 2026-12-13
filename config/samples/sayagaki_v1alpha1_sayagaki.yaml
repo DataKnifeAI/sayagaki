@@ -1,0 +1,38 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sayagaki
+---
+apiVersion: sayagaki.dataknife.ai/v1alpha1
+kind: Sayagaki
+metadata:
+  name: sayagaki
+  namespace: sayagaki
+spec:
+  replicas: 1
+  image:
+    repository: harbor.dataknife.net/library/sayagaki
+    tag: "0.1.0"
+  imagePullSecret: harbor-registry-secret
+  openRouter:
+    secretRef:
+      name: sayagaki-openrouter
+      key: apiKey
+    baseUrl: https://openrouter.ai/api/v1
+  apiTokenSecretRef:
+    name: sayagaki-api-token
+    key: token
+  models:
+    scoutA: z-ai/glm-5.3-flash
+    scoutB: qwen/qwen3.8-27b
+    adjudicator: z-ai/glm-5.3
+  storage:
+    size: 2Gi
+  ingress:
+    enabled: true
+    className: traefik
+    host: sayagaki.dataknife.net
+  runners:
+    # ARC scale-set label from the nprd reinstall plan. GitHub-hosted runners
+    # call the ingress URL instead of the in-cluster service.
+    label: dkai-nprd

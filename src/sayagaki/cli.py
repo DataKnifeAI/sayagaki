@@ -12,6 +12,7 @@ from sayagaki.gates import has_verify_target
 from sayagaki.llm import HttpChatClient
 from sayagaki.report import render_json, render_markdown
 from sayagaki.review import RoundLimit, run_review
+from sayagaki.spend import SpendLimit
 from sayagaki.store import load_state
 
 
@@ -30,11 +31,19 @@ def _parser() -> argparse.ArgumentParser:
 
     status = sub.add_parser("status", help="Show stored review rounds")
     status.add_argument("--repo", default=".", help="Repository path")
+
+    serve = sub.add_parser("serve", help="Host the review API for cluster runners")
+    serve.add_argument("--host", default="0.0.0.0")
+    serve.add_argument("--port", type=int, default=8080)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "serve":
+        from sayagaki.server import serve
+
+        return serve(args.host, args.port)
     try:
         repo = find_repo(Path(args.repo).resolve())
     except GitError as exc:
@@ -96,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
             gates_only=args.gates_only,
             again=args.again,
         )
-    except RoundLimit as exc:
+    except (RoundLimit, SpendLimit) as exc:
         print(f"sayagaki: {exc}", file=sys.stderr)
         return 3
     except RuntimeError as exc:

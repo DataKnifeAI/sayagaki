@@ -1,0 +1,118 @@
+name: Sayagaki review
+description: Send the pull request diff to the hosted Sayagaki reviewer and submit the appraisal.
+
+inputs:
+  url:
+    description: Hosted review URL. In-cluster runners use the Service URL.
+    required: true
+  token:
+    description: Bearer token for the hosted reviewer.
+    required: true
+  base_ref:
+    description: Base branch name.
+    required: false
+    default: main
+  again:
+    description: Allow a review past the two-round stop.
+    required: false
+    default: "false"
+  approve:
+    description: Approve the pull request when the appraisal has no blocking findings.
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Install Sayagaki
+      shell: bash
+      run: python3 -m pip install -e .
+
+    - name: Require the hosted reviewer
+      shell: bash
+      env:
+        SAYAGAKI_URL: ${{ inputs.url }}
+        SAYAGAKI_API_TOKEN: ${{ inputs.token }}
+      run: |
+        if [ -z "$SAYAGAKI_URL" ] || [ -z "$SAYAGAKI_API_TOKEN" ]; then
+          echo "Set SAYAGAKI_URL and SAYAGAKI_API_TOKEN before the review job can run."
+          exit 1
+        fi
+
+    - name: Review the pull request diff
+      shell: bash
+      env:
+        SAYAGAKI_URL: ${{ inputs.url }}
+        SAYAGAKI_API_TOKEN: ${{ inputs.token }}
+        BASE_REF: ${{ inputs.base_ref }}
+        AGAIN: ${{ inputs.again }}
+      run: |
+        set -euo pipefail
+        git fetch origin "$BASE_REF"
+        git diff --no-color "origin/${BASE_REF}...HEAD" > /tmp/sayagaki.diff
+        python3 - <<'PY'
+        import json, os, urllib.error, urllib.request
+        from pathlib import Path
+
+        payload = {
+            "repository": os.environ.get("GITHUB_REPOSITORY", "local"),
+            "branch": os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME") or "HEAD",
+            "base_ref": f"origin/{os.environ['BASE_REF']}",
+            "head_sha": os.environ.get("GITHUB_SHA", "unknown"),
+            "diff": Path("/tmp/sayagaki.diff").read_text(encoding="utf-8"),
+            "again": os.environ.get("AGAIN", "false").lower() == "true",
+            "json": True,
+        }
+        req = urllib.request.Request(
+            os.environ["SAYAGAKI_URL"].rstrip("/") + "/v1/review",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {os.environ['SAYAGAKI_API_TOKEN']}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                body = resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            Path("/tmp/sayagaki-review.json").write_text(body, encoding="utf-8")
+            print(body)
+            raise SystemExit(1)
+        Path("/tmp/sayagaki-review.json").write_text(body, encoding="utf-8")
+        data = json.loads(body)
+        print(data.get("summary") or body)
+        for item in data.get("findings") or []:
+            print(f"{item.get('severity')} {item.get('path')}:{item.get('line')} {item.get('title')}")
+        if data.get("verdict") == "request_changes":
+            raise SystemExit(2)
+        PY
+
+    - name: Submit the pull request review
+      if: github.event_name == 'pull_request' && always() && hashFiles('/tmp/sayagaki-review.json') != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        APPROVE: ${{ inputs.approve }}
+      run: |
+        python3 - <<'PY'
+        import json
+        from pathlib import Path
+        from sayagaki.approval import review_body, review_event
+
+        data = json.loads(Path("/tmp/sayagaki-review.json").read_text(encoding="utf-8"))
+        Path("/tmp/sayagaki-review.md").write_text(review_body(data), encoding="utf-8")
+        event = review_event(data) or ""
+        Path("/tmp/sayagaki-event").write_text(event, encoding="utf-8")
+        print(event or "comment")
+        PY
+        event=$(cat /tmp/sayagaki-event)
+        number="${{ github.event.pull_request.number }}"
+        if [ "$APPROVE" = "true" ] && [ "$event" = "APPROVE" ]; then
+          gh pr review "$number" --approve --body-file /tmp/sayagaki-review.md
+        elif [ "$event" = "REQUEST_CHANGES" ]; then
+          gh pr review "$number" --request-changes --body-file /tmp/sayagaki-review.md
+        else
+          gh pr comment "$number" --body-file /tmp/sayagaki-review.md
+        fi

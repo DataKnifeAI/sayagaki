@@ -27,9 +27,18 @@ All three calls use one OpenAI-compatible client. `OPENAI_BASE_URL` starts at Op
 
 - A fingerprint stays closed after it drops out of a later review, unless its file changes again.
 - Only confirmed `critical` and `major` findings request changes.
+- A pull request review approves when the verdict is `comment` and no finding is blocking. Notes do not withhold the approval.
 - A branch stops after two model rounds unless the caller passes `--again`.
+- The same head is not sent to the models again.
+- Model reviews stop at 6 in a rolling hour, and at 8 per repository in a rolling day. The ledger survives a restart.
 - Missing keys still allow `--gates-only`.
 
 ## State
 
 Review memory lives in `.sayagaki/state.json` inside the reviewed repository. That directory is local and stays out of git.
+
+## Cluster
+
+The operator reconciles a `Sayagaki` custom resource into the review Deployment, Service, volume, and Ingress. Runners call `POST /v1/review` with the pull request diff. The model key and runner token come from Secrets in that namespace. Hosted state lives on the review volume, one directory per repository.
+
+GitHub-hosted runners use the Ingress URL. In-cluster runners use the Service URL after the ARC scale set is attached. The operator records both URLs and the runner label. It does not install the runners.

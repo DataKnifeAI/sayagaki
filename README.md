@@ -1,5 +1,7 @@
 # Sayagaki
 
+![Sayagaki — the written appraisal](docs/assets/sayagaki-hero.jpg)
+
 **Sayagaki — the written appraisal.**
 
 A review engine for the [DataKnifeAI](https://github.com/DataKnifeAI) fleet. It reads a diff, runs the Tang gate, and returns structured findings. The first inference path is OpenRouter with open-weight models. The same roles later point at Billet or any OpenAI-compatible vLLM host.
@@ -60,6 +62,20 @@ Effort stays `low` unless a role overrides it. GLM defaults to maximum effort, s
 | `sayagaki review --verify` | Run `make verify` before the models |
 | `sayagaki review --again` | Allow a round after the two-round stop |
 | `sayagaki status` | Show stored rounds and open fingerprints |
+| `sayagaki serve` | Host `POST /v1/review` for cluster runners |
+
+## Cluster and runners
+
+The operator project is in this repository. It hosts the review service on nprd-apps, then GitHub Actions runners call that service. Install, Secrets, and runner variables are in [docs/RUNNERS.md](docs/RUNNERS.md).
+
+```bash
+docker build -t sayagaki:local .
+docker build -f Dockerfile.operator -t sayagaki-operator:local .
+kubectl apply -f config/crd/sayagaki.dataknife.ai_sayagakis.yaml
+kubectl apply -k config/default
+```
+
+Publish the images as `library/sayagaki` and `library/sayagaki-operator` before the cluster pull. Provide `sayagaki-openrouter` and `sayagaki-api-token` for this project. The operator does not take those values from another checkout.
 
 Exit codes: `0` clean or notes only, `2` blocking findings, `3` round limit or bad config, `4` model failure.
 
@@ -73,6 +89,11 @@ Exit codes: `0` clean or notes only, `2` blocking findings, `3` round limit or b
 | `SAYAGAKI_SCOUT_B` | Second scout model id |
 | `SAYAGAKI_ADJUDICATOR` | Adjudicator model id |
 | `SAYAGAKI_EFFORT` | Reasoning effort, default `low` |
+| `SAYAGAKI_MAX_ROUNDS` | Model rounds on one branch, default `2` |
+| `SAYAGAKI_MAX_REVIEWS_PER_HOUR` | Model reviews in a rolling hour, default `6` |
+| `SAYAGAKI_MAX_REVIEWS_PER_REPO_PER_DAY` | Model reviews for one repository in a rolling day, default `8` |
+
+Other repositories attach with the reusable workflow in [docs/RUNNERS.md](docs/RUNNERS.md). A clean appraisal approves the pull request. Blocking findings request changes. Notes stay in the approval body and do not block it.
 
 `sayagaki.toml` in the reviewed repo can set the same model roles.
 

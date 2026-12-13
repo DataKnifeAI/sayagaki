@@ -7,3 +7,4 @@ Sayagaki reviews diffs. Keep changes verify-first.
 - Default roles stay open weight: `z-ai/glm-5.3-flash`, `qwen/qwen3.8-27b`, `z-ai/glm-5.3`.
 - Blocking findings are defects. Style notes stay notes.
 - Do not commit `.env`, API keys, or `.sayagaki/` review state.
+- The operator waits for Secrets the user provides for this project. Do not copy a model key or runner token from another checkout.

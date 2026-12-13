@@ -11,6 +11,7 @@ from sayagaki.gates import run_verify, scan_secrets
 from sayagaki.llm import ChatClient
 from sayagaki.models import BLOCKING, Appraisal, Finding, ModelCall
 from sayagaki.prompts import ADJUDICATOR_SYSTEM, SCOUT_SYSTEM, adjudicator_user, scout_user
+from sayagaki.spend import SpendLimit, record_review, spend_blocked
 from sayagaki.store import load_state, prior_review, remember, review_key, save_state
 
 
@@ -143,6 +144,15 @@ def run_review(
     key = review_key(diff.branch, diff.base_ref)
     previous = prior_review(state, key)
     rounds_done = int(previous.get("rounds") or 0)
+    if (
+        not gates_only
+        and not again
+        and diff.head_sha
+        and previous.get("last_head") == diff.head_sha
+        and rounds_done > 0
+    ):
+        return _cached_appraisal(previous, diff)
+
     if not gates_only and rounds_done >= settings.max_rounds and not again:
         raise RoundLimit(
             f"This branch already has {rounds_done} review rounds. Pass --again to run another."
@@ -165,6 +175,20 @@ def run_review(
         if not diff.text.strip():
             notes.append("The diff is empty.")
         else:
+            repository = settings.repo.name
+            blocked = spend_blocked(
+                settings.spend_path,
+                repository=repository,
+                hour_limit=settings.max_reviews_per_hour,
+                day_limit=settings.max_reviews_per_repo_per_day,
+            )
+            if blocked:
+                raise SpendLimit(blocked)
+            record_review(
+                settings.spend_path,
+                repository=repository,
+                head_sha=diff.head_sha,
+            )
             open_findings = previous.get("findings") or []
             user = scout_user(diff.text, incremental=diff.incremental, open_findings=open_findings)
             with ThreadPoolExecutor(max_workers=2) as pool:
@@ -258,6 +282,7 @@ def run_review(
             head_sha=diff.head_sha,
             findings=findings,
             changed_paths=diff.paths,
+            summary=summary,
         )
         save_state(settings.state_path, state)
         round_no = int(prior_review(state, key).get("rounds") or 1)
@@ -274,4 +299,43 @@ def run_review(
         head_sha=diff.head_sha,
         branch=diff.branch,
         notes=notes,
+    )
+
+
+def _cached_appraisal(previous: dict, diff: ReviewDiff) -> Appraisal:
+    findings = []
+    for item in previous.get("findings") or []:
+        if not isinstance(item, dict):
+            continue
+        findings.append(
+            Finding(
+                path=str(item.get("path") or ""),
+                line=int(item.get("line") or 1),
+                severity=str(item.get("severity") or "minor"),
+                category=str(item.get("category") or "correctness"),
+                title=str(item.get("title") or ""),
+                detail=str(item.get("detail") or ""),
+                evidence=str(item.get("evidence") or ""),
+                source=str(item.get("source") or "model"),
+                blocking=bool(item.get("blocking")),
+                fingerprint=str(item.get("fingerprint") or ""),
+                confirmed=bool(item.get("confirmed")),
+            )
+        )
+    verdict = str(previous.get("verdict") or "")
+    if verdict not in {"comment", "request_changes"}:
+        verdict = "request_changes" if any(item.blocking for item in findings) else "comment"
+    summary = str(previous.get("summary") or "This head was already reviewed.")
+    return Appraisal(
+        verdict=verdict,
+        summary=summary,
+        findings=findings,
+        calls=[],
+        round=int(previous.get("rounds") or 1),
+        incremental=diff.incremental,
+        truncated=diff.truncated,
+        base_ref=diff.base_ref,
+        head_sha=diff.head_sha,
+        branch=diff.branch,
+        notes=["Same head as the last appraisal. Model review was skipped."],
     )

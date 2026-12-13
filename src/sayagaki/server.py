@@ -1,0 +1,151 @@
+"""HTTP review service for cluster hosting and GitHub runners."""
+
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import re
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from sayagaki.config import Settings, load_settings
+from sayagaki.diff import diff_from_text
+from sayagaki.llm import HttpChatClient
+from sayagaki.report import render_json, render_markdown
+from sayagaki.review import RoundLimit, run_review
+from sayagaki.spend import SpendLimit
+
+MAX_BODY = 1_000_000
+_SLUG = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def serve(host: str, port: int) -> int:
+    state_root = Path(os.environ.get("SAYAGAKI_STATE_DIR", "/data")).expanduser()
+    state_root.mkdir(parents=True, exist_ok=True)
+    settings = load_settings(state_root)
+    token = os.environ.get("SAYAGAKI_API_TOKEN", "").strip()
+    server = ThreadingHTTPServer((host, port), _handler(settings, state_root, token))
+    print(f"sayagaki serve http://{host}:{port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        return 0
+    return 0
+
+
+def _handler(settings: Settings, state_root: Path, token: str):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            print(f"sayagaki: {self.address_string()} {fmt % args}", flush=True)
+
+        def do_GET(self) -> None:  # noqa: N802
+            path = urlparse(self.path).path
+            if path in {"/healthz", "/readyz"}:
+                self._send(200, {"ok": True})
+                return
+            self._send(404, {"error": "not found"})
+
+        def do_POST(self) -> None:  # noqa: N802
+            path = urlparse(self.path).path
+            if path != "/v1/review":
+                self._send(404, {"error": "not found"})
+                return
+            if not token:
+                self._send(503, {"error": "SAYAGAKI_API_TOKEN is not configured"})
+                return
+            if not _authorized(self.headers.get("Authorization", ""), token):
+                self._send(401, {"error": "unauthorized"})
+                return
+            length = int(self.headers.get("Content-Length") or "0")
+            if length <= 0 or length > MAX_BODY:
+                self._send(400, {"error": "request body is missing or too large"})
+                return
+            raw = self.rfile.read(length)
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self._send(400, {"error": "body must be JSON"})
+                return
+            if not isinstance(payload, dict):
+                self._send(400, {"error": "body must be a JSON object"})
+                return
+            status, body, content_type = review_request(settings, state_root, payload)
+            data = body.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _send(self, status: int, payload: dict) -> None:
+            data = (json.dumps(payload) + "\n").encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    return Handler
+
+
+def _authorized(header: str, token: str) -> bool:
+    prefix = "Bearer "
+    if not header.startswith(prefix):
+        return False
+    given = header[len(prefix) :].strip()
+    return hmac.compare_digest(given, token)
+
+
+def review_request(
+    settings: Settings, state_root: Path, payload: dict
+) -> tuple[int, str, str]:
+    diff_text = str(payload.get("diff") or "")
+    repository = str(payload.get("repository") or "local").strip() or "local"
+    branch = str(payload.get("branch") or "HEAD").strip() or "HEAD"
+    base_ref = str(payload.get("base_ref") or "origin/main").strip() or "origin/main"
+    head_sha = str(payload.get("head_sha") or "unknown").strip() or "unknown"
+    gates_only = bool(payload.get("gates_only"))
+    again = bool(payload.get("again"))
+    as_json = bool(payload.get("json", True))
+
+    slug = _SLUG.sub("-", repository).strip("-") or "local"
+    repo_state = state_root / slug
+    repo_state.mkdir(parents=True, exist_ok=True)
+    scoped = replace(settings, repo=repo_state, state_dir=repo_state)
+    diff = diff_from_text(
+        diff_text,
+        repo=repo_state,
+        base_ref=base_ref,
+        head_sha=head_sha,
+        branch=branch,
+        max_chars=scoped.max_diff_chars,
+    )
+    client = None
+    if not gates_only:
+        if not scoped.api_key:
+            body = json.dumps({"error": "model key is not configured"}) + "\n"
+            return 503, body, "application/json"
+        client = HttpChatClient(scoped)
+    try:
+        appraisal = run_review(
+            scoped,
+            diff,
+            client,
+            verify=False,
+            gates_only=gates_only,
+            again=again,
+        )
+    except RoundLimit as exc:
+        return 409, json.dumps({"error": str(exc)}) + "\n", "application/json"
+    except SpendLimit as exc:
+        return 429, json.dumps({"error": str(exc)}) + "\n", "application/json"
+    except RuntimeError as exc:
+        return 502, json.dumps({"error": str(exc)}) + "\n", "application/json"
+
+    if as_json:
+        return 200, render_json(appraisal), "application/json"
+    return 200, render_markdown(appraisal), "text/markdown; charset=utf-8"

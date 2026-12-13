@@ -1,0 +1,8 @@
+.git
+.venv
+target
+.sayagaki
+.env
+.pytest_cache
+.ruff_cache
+docs/assets

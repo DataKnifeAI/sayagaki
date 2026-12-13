@@ -18,6 +18,9 @@ htmlcov/
 .env
 .sayagaki/
 
+# Rust
+/target/
+
 # Editors / OS
 .idea/
 .vscode/

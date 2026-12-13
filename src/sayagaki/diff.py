@@ -92,12 +92,8 @@ def _untracked(repo: Path) -> list[str]:
     paths = []
     for line in out.splitlines():
         path = line.strip()
-        if not path:
-            continue
-        suffix = Path(path).suffix.lower()
-        if suffix and suffix not in TEXT_SUFFIXES:
-            continue
-        paths.append(path)
+        if path:
+            paths.append(path)
     return paths
 
 
@@ -105,15 +101,30 @@ def _untracked_diff(repo: Path, paths: list[str]) -> str:
     chunks: list[str] = []
     for rel in paths:
         full = repo / rel
-        if not full.is_file() or full.stat().st_size > 200_000:
+        try:
+            if not full.is_file():
+                continue
+            size = full.stat().st_size
+        except OSError:
+            continue
+        suffix = Path(rel).suffix.lower()
+        chunks.append(f"diff --git a/{rel} b/{rel}")
+        chunks.append("new file mode 100644")
+        if suffix and suffix not in TEXT_SUFFIXES:
+            chunks.append(f"Binary file {rel} added")
+            continue
+        if size > 200_000:
+            chunks.append(f"Text file {rel} omitted (too large)")
             continue
         try:
             body = full.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
+        except (UnicodeDecodeError, OSError):
+            chunks.append(f"Binary file {rel} added")
+            continue
+        if "\x00" in body:
+            chunks.append(f"Binary file {rel} added")
             continue
         lines = body.splitlines()
-        chunks.append(f"diff --git a/{rel} b/{rel}")
-        chunks.append("new file mode 100644")
         chunks.append("--- /dev/null")
         chunks.append(f"+++ b/{rel}")
         chunks.append(f"@@ -0,0 +1,{len(lines)} @@")
@@ -157,6 +168,33 @@ def parse_files(diff_text: str) -> list[FileChange]:
         else:
             new_line += 1
     return files
+
+
+def diff_from_text(
+    text: str,
+    *,
+    repo: Path,
+    base_ref: str,
+    head_sha: str,
+    branch: str,
+    max_chars: int,
+) -> ReviewDiff:
+    body = text.strip()
+    truncated = False
+    if len(body) > max_chars:
+        body = body[:max_chars] + "\n\n[sayagaki: diff truncated]\n"
+        truncated = True
+    return ReviewDiff(
+        repo=repo,
+        base_ref=base_ref or "origin/main",
+        base_sha="",
+        head_sha=head_sha or "unknown",
+        branch=branch or "HEAD",
+        text=body,
+        files=parse_files(body),
+        incremental=False,
+        truncated=truncated,
+    )
 
 
 def collect_diff(

@@ -1,0 +1,35 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sayagaki-operator
+  namespace: sayagaki-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sayagaki-operator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sayagaki-operator
+    spec:
+      serviceAccountName: sayagaki-operator
+      imagePullSecrets:
+        - name: harbor-registry-secret
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+      containers:
+        - name: manager
+          image: harbor.dataknife.net/library/sayagaki-operator:0.1.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: RUST_LOG
+              value: info
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL

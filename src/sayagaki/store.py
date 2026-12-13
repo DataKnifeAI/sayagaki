@@ -44,6 +44,7 @@ def remember(
     head_sha: str,
     findings: list[Finding],
     changed_paths: set[str],
+    summary: str = "",
 ) -> dict[str, Any]:
     previous = prior_review(state, key)
     closed = set(previous.get("closed") or [])
@@ -62,5 +63,7 @@ def remember(
         "last_head": head_sha,
         "closed": sorted(closed),
         "findings": [item.to_dict() for item in findings],
+        "verdict": "request_changes" if any(item.blocking for item in findings) else "comment",
+        "summary": summary,
     }
     return state

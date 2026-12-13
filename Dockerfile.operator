@@ -1,0 +1,14 @@
+# sayagaki-operator Harbor image (library/sayagaki-operator).
+# Stay on rust:1.89 — do not COPY a rust-toolchain file into the builder.
+# Do NOT add a `# syntax=docker/dockerfile:…` line (GitLab rootless buildkit).
+
+FROM rust:1.89-bookworm AS builder
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+RUN cargo build --release -p sayagaki-operator
+
+FROM gcr.io/distroless/cc-debian12:nonroot
+COPY --from=builder /src/target/release/sayagaki-operator /usr/local/bin/sayagaki-operator
+USER nonroot:nonroot
+ENTRYPOINT ["/usr/local/bin/sayagaki-operator"]

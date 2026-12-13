@@ -1,0 +1,70 @@
+# Host Sayagaki and attach GitHub runners
+
+Sayagaki runs in the cluster. GitHub Actions runners send the pull request diff to that service. The runner does not hold the model key.
+
+## Cluster
+
+Target **nprd-apps**. Review jobs and runners stay off prd, the same split as the ARC reinstall plan.
+
+1. Build and publish `harbor.dataknife.net/library/sayagaki:0.1.0` and `harbor.dataknife.net/library/sayagaki-operator:0.1.0`.
+2. Put `harbor-registry-secret` in `sayagaki-system` and `sayagaki`.
+3. Install the operator:
+
+```bash
+kubectl --context nprd-apps apply -f config/crd/sayagaki.dataknife.ai_sayagakis.yaml
+kubectl --context nprd-apps apply -k config/default
+```
+
+4. Create the two Secrets from values you provide for this project. The operator waits until both exist. See `config/samples/secrets.yaml.example`.
+5. Apply the sample:
+
+```bash
+kubectl --context nprd-apps apply -f config/samples/sayagaki_v1alpha1_sayagaki.yaml
+kubectl --context nprd-apps -n sayagaki get sayagaki
+```
+
+`status.phase` becomes `Ready` when the review Deployment is up. `status.clusterUrl` is the in-cluster address. `status.ingressUrl` is the address GitHub-hosted runners use. `status.runnerLabel` is `dkai-nprd`.
+
+DNS for `sayagaki.dataknife.net` must reach the nprd Traefik ingress before GitHub-hosted runners can call it.
+
+## GitHub attachment
+
+On the repository:
+
+| Name | Kind | Value |
+|------|------|-------|
+| `SAYAGAKI_URL` | variable | `https://sayagaki.dataknife.net` for GitHub-hosted runners, or `http://sayagaki.sayagaki.svc.cluster.local` for runners in the same cluster |
+| `SAYAGAKI_API_TOKEN` | secret | the same token stored in `sayagaki-api-token` |
+| `SAYAGAKI_RUNNER` | variable | leave unset to use `dkai-nprd` |
+
+The nprd scale set `dkai-nprd` is the default runner. GitHub-hosted runners can still be selected with `SAYAGAKI_RUNNER=ubuntu-latest`.
+
+Other repositories call the reusable workflow:
+
+```yaml
+jobs:
+  review:
+    uses: DataKnifeAI/sayagaki/.github/workflows/reusable-review.yml@main
+    secrets:
+      SAYAGAKI_API_TOKEN: ${{ secrets.SAYAGAKI_API_TOKEN }}
+```
+
+The composite action is `DataKnifeAI/sayagaki/.github/actions/review@main` when a caller wants the review step inside its own job.
+
+The workflow checks out the pull request, posts the diff, and submits a GitHub review. A `comment` verdict with no blocking findings approves the pull request. `request_changes` requests changes and fails the job. Notes stay on the approval and do not block it. Pass `approve: false` to comment instead of approving. GitHub must allow Actions to approve pull requests, otherwise the approve call is rejected.
+
+## Spend limits
+
+A model review stops before the call when any of these is already used:
+
+| Limit | Default |
+|-------|---------|
+| Rounds on one branch | 2, unless `--again` |
+| Same head reviewed again | skipped, no model call |
+| Model reviews in a rolling hour | 6 |
+| Model reviews for one repository in a rolling day | 8 |
+| Diff size sent to the models | 48000 characters |
+
+Gates-only and an empty diff do not spend a model review. A capped hosted review returns HTTP 429. The ledger is stored beside review state, so a restart does not reset the hour or day count.
+
+Fork pull requests do not receive `SAYAGAKI_API_TOKEN`, so the review job runs only for branches in this repository.

@@ -1,0 +1,5 @@
+namespace: sayagaki-system
+resources:
+  - ../rbac
+  - ../manager
+  - namespace.yaml

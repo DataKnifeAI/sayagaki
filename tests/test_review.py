@@ -142,12 +142,26 @@ def test_round_limit(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     diff = _diff(tmp_path)
     run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    diff.head_sha = "ccc"
     run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    diff.head_sha = "ddd"
     try:
         run_review(settings, diff, client, verify=False, gates_only=False, again=False)
     except RoundLimit:
         return
     raise AssertionError("third round should stop")
+
+
+def test_same_head_skips_a_second_model_review(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    first = run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    second = run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    assert first.round == 1
+    assert second.round == 1
+    assert client.roles == ["scout_a", "scout_b"]
+    assert "already reviewed" in second.notes[0] or "Same head" in second.notes[0]
 
 
 def test_merge_marks_consensus() -> None:
