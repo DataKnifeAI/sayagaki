@@ -64,7 +64,11 @@ jobs:
 
 Draft review is off by default. Set `SAYAGAKI_REVIEW_DRAFTS=true` to review drafts. Fork pull requests stay skipped. When draft review is off, a draft is reviewed after it is marked ready, if the caller listens for `ready_for_review`.
 
-The composite action is `DataKnifeAI/sayagaki/.github/actions/review@main` when a caller wants the review step inside its own job.
+The composite action is `DataKnifeAI/sayagaki/.github/actions/review@main` when a caller wants the review step inside its own job. The action checks out the pull request head with `fetch-depth: 0`, same as the reusable workflow. Do not check out GitHub's merge ref before calling it; a mismatched tree would label the appraisal with `head_sha` while diffing another commit.
+
+On `synchronize`, the GitHub client retries once with `again` when the hosted reviewer returns a round-limit error. A new head commit advances rounds in review state; the override is for a push on an already-limited branch, not a substitute for `workflow_dispatch` with `again` on a same-head manual rerun. Follow-up work in the review service may reset rounds when the head SHA changes instead of widening the client override.
+
+The publisher checks that the appraisal `head_sha` matches the event head before submission. It does not retract an older change request if a later run approves the same revision, and delayed jobs can still post out of order. Repositories that gate merge on required checks should treat the job outcome as authoritative, not only the latest GitHub review event.
 
 The workflow checks out the pull request head commit (not GitHub's merge ref), posts that diff with `head_sha` set to the same commit, and submits a GitHub review. A `comment` verdict with no blocking findings approves the pull request. That approval is a pull request review, and the verdict name `comment` means there is nothing blocking. `request_changes` submits a request-changes review and fails the job. Notes stay on the approval and do not block it. Pass `approve: false` to post a plain pull request comment instead of approving. A failed review payload also posts a plain comment. GitHub must allow Actions to approve pull requests, otherwise the approve call is rejected.
 

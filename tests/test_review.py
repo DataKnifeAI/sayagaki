@@ -2,7 +2,7 @@ from pathlib import Path
 
 from sayagaki.config import Settings
 from sayagaki.diff import ReviewDiff
-from sayagaki.fingerprint import stamp
+from sayagaki.fingerprint import fingerprint_for, stamp
 from sayagaki.models import Finding, ModelCall
 from sayagaki.review import RoundLimit, merge_scouts, run_review
 from sayagaki.store import coverage_checkpoint, load_state, prior_review, save_state
@@ -272,6 +272,78 @@ def test_incomplete_review_carries_forward_open_findings(tmp_path: Path) -> None
     )
     assert any(item.fingerprint == "fp-open-bug" for item in appraisal.findings)
     assert any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
+
+
+def test_incomplete_appraisal_keeps_prior_blocking_severity(tmp_path: Path) -> None:
+    bug_fp = fingerprint_for(
+        Finding(
+            path="cart.py",
+            line=4,
+            severity="major",
+            category="correctness",
+            title="Total ignores tax",
+            detail="",
+        )
+    )
+    open_bug = {
+        "path": "cart.py",
+        "line": 4,
+        "severity": "major",
+        "category": "correctness",
+        "title": "Total ignores tax",
+        "detail": "checkout total omits tax",
+        "evidence": "return subtotal",
+        "fingerprint": bug_fp,
+        "blocking": True,
+    }
+    minor_repeat = {
+        "path": "cart.py",
+        "line": 4,
+        "severity": "minor",
+        "category": "correctness",
+        "title": "Total ignores tax",
+        "detail": "downgraded repeat",
+        "evidence": "return subtotal",
+    }
+    settings = _settings(tmp_path)
+    state = load_state(settings.state_path)
+    state["reviews"] = {
+        "work|main": {
+            "rounds": 1,
+            "last_head": "bbb",
+            "closed": [],
+            "findings": [open_bug],
+            "coverage_complete": True,
+        }
+    }
+    save_state(settings.state_path, state)
+
+    class JudgeFail:
+        def complete(self, *, role: str, model: str, system: str, user: str):
+            if role == "adjudicator":
+                return {}, ModelCall(
+                    role=role, model=model, ok=False, latency_ms=5, error="unparseable reply"
+                )
+            if role == "scout_a":
+                return {"findings": [minor_repeat]}, ModelCall(
+                    role=role, model=model, ok=True, latency_ms=5
+                )
+            return {"findings": []}, ModelCall(role=role, model=model, ok=True, latency_ms=5)
+
+    diff = _diff(tmp_path)
+    diff.head_sha = "ccc"
+    appraisal = run_review(
+        settings,
+        diff,
+        JudgeFail(),
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert appraisal.verdict == "request_changes"
+    repeated = next(item for item in appraisal.findings if item.fingerprint == bug_fp)
+    assert repeated.severity == "major"
+    assert repeated.blocking
 
 
 def test_failed_adjudicator_same_head_is_not_cached(tmp_path: Path) -> None:

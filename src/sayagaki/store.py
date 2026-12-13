@@ -6,7 +6,22 @@ import json
 from pathlib import Path
 from typing import Any
 
-from sayagaki.models import Finding
+from sayagaki.models import BLOCKING, Finding
+
+_SEVERITY_RANK = {"info": 0, "minor": 1, "major": 2, "critical": 3}
+
+
+def _severity_rank(severity: str) -> int:
+    return _SEVERITY_RANK.get(severity, 1)
+
+
+def _raise_blocking_severity(prior: Finding, current: Finding) -> None:
+    if _severity_rank(prior.severity) <= _severity_rank(current.severity):
+        if prior.blocking and not current.blocking:
+            current.blocking = prior.category != "style" and prior.severity in BLOCKING
+        return
+    current.severity = prior.severity
+    current.blocking = prior.severity in BLOCKING and current.category != "style"
 
 
 def review_key(branch: str, base_ref: str) -> str:
@@ -86,11 +101,19 @@ def carry_forward_open(
     current = {item.fingerprint for item in findings}
     merged = list(findings)
     for fingerprint, item in open_before.items():
-        if fingerprint in current or fingerprint in closed:
+        if fingerprint in closed:
             continue
         carried = finding_from_dict(item)
-        if carried is not None:
-            merged.append(carried)
+        if carried is None:
+            continue
+        if fingerprint in current:
+            if carried.blocking or carried.severity in BLOCKING:
+                for finding in merged:
+                    if finding.fingerprint == fingerprint:
+                        _raise_blocking_severity(carried, finding)
+                        break
+            continue
+        merged.append(carried)
     return merged
 
 
