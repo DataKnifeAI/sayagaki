@@ -56,6 +56,8 @@ runs:
         SAYAGAKI_API_TOKEN: ${{ inputs.token }}
         BASE_REF: ${{ inputs.base_ref }}
         AGAIN: ${{ inputs.again }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
         REVIEW_JSON: ${{ runner.temp }}/sayagaki-review.json
         REVIEW_DIFF: ${{ runner.temp }}/sayagaki.diff
       run: |
@@ -71,7 +73,7 @@ runs:
             "repository": os.environ.get("GITHUB_REPOSITORY", "local"),
             "branch": os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME") or "HEAD",
             "base_ref": f"origin/{os.environ['BASE_REF']}",
-            "head_sha": os.environ.get("GITHUB_SHA", "unknown"),
+            "head_sha": os.environ.get("HEAD_SHA", "unknown"),
             "diff": Path(os.environ["REVIEW_DIFF"]).read_text(encoding="utf-8"),
             "again": os.environ.get("AGAIN", "false").lower() == "true",
             "json": True,
@@ -94,8 +96,20 @@ runs:
             review_path.write_text(body, encoding="utf-8")
             print(body)
             raise SystemExit(1)
-        review_path.write_text(body, encoding="utf-8")
         data = json.loads(body)
+        pr_head = os.environ.get("PR_HEAD_SHA", "").strip()
+        appraisal_head = str(data.get("head_sha") or "").strip()
+        if (
+            pr_head
+            and appraisal_head
+            and appraisal_head != "unknown"
+            and pr_head != appraisal_head
+        ):
+            print(
+                f"Appraisal is for {appraisal_head[:12]} but the pull request head is {pr_head[:12]}."
+            )
+            raise SystemExit(1)
+        review_path.write_text(body, encoding="utf-8")
         print(data.get("summary") or body)
         for item in data.get("findings") or []:
             print(f"{item.get('severity')} {item.get('path')}:{item.get('line')} {item.get('title')}")

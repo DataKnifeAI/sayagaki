@@ -66,7 +66,7 @@ Draft review is off by default. Set `SAYAGAKI_REVIEW_DRAFTS=true` to review draf
 
 The composite action is `DataKnifeAI/sayagaki/.github/actions/review@main` when a caller wants the review step inside its own job.
 
-The workflow checks out the pull request, posts the diff, and submits a GitHub review. A `comment` verdict with no blocking findings approves the pull request. That approval is a pull request review, and the verdict name `comment` means there is nothing blocking. `request_changes` submits a request-changes review and fails the job. Notes stay on the approval and do not block it. Pass `approve: false` to post a plain pull request comment instead of approving. A failed review payload also posts a plain comment. GitHub must allow Actions to approve pull requests, otherwise the approve call is rejected.
+The workflow checks out the pull request head commit (not GitHub's merge ref), posts that diff with `head_sha` set to the same commit, and submits a GitHub review. A `comment` verdict with no blocking findings approves the pull request. That approval is a pull request review, and the verdict name `comment` means there is nothing blocking. `request_changes` submits a request-changes review and fails the job. Notes stay on the approval and do not block it. Pass `approve: false` to post a plain pull request comment instead of approving. A failed review payload also posts a plain comment. GitHub must allow Actions to approve pull requests, otherwise the approve call is rejected.
 
 ## Spend limits
 
