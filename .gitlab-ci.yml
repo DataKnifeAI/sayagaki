@@ -110,6 +110,8 @@ deploy:
   image: alpine/k8s:1.31.5
   tags:
     - kubernetes
+  interruptible: false
+  resource_group: sayagaki-nprd
   needs:
     - publish-review
     - publish-operator
@@ -146,6 +148,10 @@ deploy:
         echo "Sayagaki deploys only to nprd-apps"
         exit 1
       fi
+      if [ "$NAMESPACE" != "sayagaki-system" ] || [ "$REVIEW_NAMESPACE" != "sayagaki" ] || [ "$REVIEW_NAME" != "sayagaki" ]; then
+        echo "Deploy manifests are fixed to sayagaki-system and sayagaki/sayagaki"
+        exit 1
+      fi
       eval "KC_RAW=\${$KUBECONFIG_VAR:-}"
       if [ -z "${KC_RAW}" ]; then
         echo "Missing kubeconfig variable: $KUBECONFIG_VAR"
@@ -158,7 +164,18 @@ deploy:
       fi
       chmod 600 "$KUBECONFIG"
       export KUBECONFIG
-      kubectl config use-context "$CONTEXT" 2>/dev/null || kubectl config get-contexts
+      if ! kubectl config use-context "$CONTEXT"; then
+        echo "Kubeconfig has no context $CONTEXT"
+        exit 1
+      fi
+      server="$(kubectl --context "$CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+      case "$server" in
+        https://nprd-apps.dataknife.net:6443|https://nprd-apps.dataknife.net:6443/) ;;
+        *)
+          echo "Kubeconfig server is not the nprd-apps API"
+          exit 1
+          ;;
+      esac
       echo "Deploy target cluster=$CLUSTER context=$CONTEXT operator_ns=$NAMESPACE review_ns=$REVIEW_NAMESPACE"
       printf '%s\n' "$NAMESPACE" > /tmp/sayagaki-operator-ns
       printf '%s\n' "$REVIEW_NAMESPACE" > /tmp/sayagaki-review-ns
@@ -172,16 +189,19 @@ deploy:
       REVIEW_NAME="$(cat /tmp/sayagaki-review-name)"
       OPERATOR_IMAGE_REF="$HARBOR_REGISTRY/$HARBOR_PROJECT/$OPERATOR_IMAGE:$SHA_TAG"
       REVIEW_IMAGE_REF="$HARBOR_REGISTRY/$HARBOR_PROJECT/$REVIEW_IMAGE:$SHA_TAG"
+      KUBE_CONTEXT="nprd-apps"
       wait_deploy_image() {
         _ns="$1"; _dep="$2"; _want="$3"; _timeout="${4:-300}"
         _deadline=$(( $(date +%s) + _timeout ))
         echo "Waiting for $_ns/$_dep to run $_want (timeout ${_timeout}s)"
         while true; do
-          _imgs="$(kubectl -n "$_ns" get "deployment/$_dep" -o jsonpath='{range .spec.template.spec.containers[*]}{.image}{"\n"}{end}' 2>/dev/null || true)"
-          if printf '%s\n' "$_imgs" | grep -qxF "$_want"; then
+          _imgs="$(kubectl --context "$KUBE_CONTEXT" -n "$_ns" get "deployment/$_dep" -o jsonpath='{range .spec.template.spec.containers[*]}{.image}{"\n"}{end}' 2>/dev/null || true)"
+          _gen="$(kubectl --context "$KUBE_CONTEXT" -n "$_ns" get "deployment/$_dep" -o jsonpath='{.metadata.generation}' 2>/dev/null || true)"
+          _obs="$(kubectl --context "$KUBE_CONTEXT" -n "$_ns" get "deployment/$_dep" -o jsonpath='{.status.observedGeneration}' 2>/dev/null || true)"
+          if printf '%s\n' "$_imgs" | grep -qxF "$_want" && [ -n "$_gen" ] && [ "$_obs" = "$_gen" ]; then
             _left=$(( _deadline - $(date +%s) ))
             [ "$_left" -lt 30 ] && _left=30
-            kubectl -n "$_ns" rollout status "deployment/$_dep" --timeout="${_left}s"
+            kubectl --context "$KUBE_CONTEXT" -n "$_ns" rollout status "deployment/$_dep" --timeout="${_left}s"
             return 0
           fi
           if [ "$(date +%s)" -ge "$_deadline" ]; then
@@ -191,22 +211,47 @@ deploy:
           sleep 5
         done
       }
+      server="$(kubectl --context "$KUBE_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+      case "$server" in
+        https://nprd-apps.dataknife.net:6443|https://nprd-apps.dataknife.net:6443/) ;;
+        *)
+          echo "Kubeconfig server is not the nprd-apps API"
+          exit 1
+          ;;
+      esac
       echo "Applying CRD and operator, then rolling $OPERATOR_IMAGE_REF"
-      kubectl apply -f config/crd/sayagaki.dataknife.ai_sayagakis.yaml
-      kubectl apply -k config/default
-      kubectl -n "$NAMESPACE" set image deployment/sayagaki-operator \
+      kubectl --context "$KUBE_CONTEXT" apply -f config/crd/sayagaki.dataknife.ai_sayagakis.yaml
+      kubectl --context "$KUBE_CONTEXT" apply -f config/default/namespace.yaml
+      kubectl --context "$KUBE_CONTEXT" apply -f config/manager/deployment.yaml
+      kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" set image deployment/sayagaki-operator \
         manager="$OPERATOR_IMAGE_REF"
-      kubectl -n "$NAMESPACE" annotate deployment/sayagaki-operator \
+      kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" annotate deployment/sayagaki-operator \
         sayagaki.dataknife.ai/deployed-sha="$CI_COMMIT_SHA" \
         --overwrite
       wait_deploy_image "$NAMESPACE" sayagaki-operator "$OPERATOR_IMAGE_REF" 300
-      echo "Applying the review resource with image tag $SHA_TAG"
-      sed "s/tag: \"0.1.0\"/tag: \"$SHA_TAG\"/" \
-        config/samples/sayagaki_v1alpha1_sayagaki.yaml > /tmp/sayagaki.yaml
-      kubectl apply -f /tmp/sayagaki.yaml
+      echo "Applying the review resource with image $HARBOR_REGISTRY/$HARBOR_PROJECT/$REVIEW_IMAGE:$SHA_TAG"
+      REVIEW_REPOSITORY="$HARBOR_REGISTRY/$HARBOR_PROJECT/$REVIEW_IMAGE"
+      if kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get sayagaki "$REVIEW_NAME" >/dev/null 2>&1; then
+        kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" patch sayagaki "$REVIEW_NAME" --type merge \
+          -p "{\"spec\":{\"image\":{\"repository\":\"${REVIEW_REPOSITORY}\",\"tag\":\"${SHA_TAG}\"}}}"
+      else
+        sed -e "s|repository: .*|repository: ${REVIEW_REPOSITORY}|" \
+          -e "s|tag: \"0.1.0\"|tag: \"${SHA_TAG}\"|" \
+          config/samples/sayagaki_v1alpha1_sayagaki.yaml > /tmp/sayagaki.yaml
+        kubectl --context "$KUBE_CONTEXT" apply -f /tmp/sayagaki.yaml
+      fi
       wait_deploy_image "$REVIEW_NAMESPACE" "$REVIEW_NAME" "$REVIEW_IMAGE_REF" 300
-      phase="$(kubectl -n "$REVIEW_NAMESPACE" get sayagaki "$REVIEW_NAME" -o jsonpath='{.status.phase}')"
-      echo "Sayagaki phase=$phase"
+      _phase_deadline=$(( $(date +%s) + 90 ))
+      phase=""
+      while true; do
+        phase="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get sayagaki "$REVIEW_NAME" -o jsonpath='{.status.phase}')"
+        echo "Sayagaki phase=$phase"
+        [ "$phase" = "Ready" ] && break
+        if [ "$(date +%s)" -ge "$_phase_deadline" ]; then
+          break
+        fi
+        sleep 10
+      done
       if [ "$phase" != "Ready" ]; then
         echo "Sayagaki did not become Ready"
         exit 1
