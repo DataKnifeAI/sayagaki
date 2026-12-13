@@ -217,6 +217,7 @@ def test_replay_truncated_legacy_store_falls_back_to_diff(tmp_path: Path) -> Non
                     "verdict": "comment",
                     "summary": "No defects found in this appraisal.",
                     "coverage_complete": True,
+                    "snapshot_hash": "legacy",
                 }
             }
         },
@@ -224,6 +225,7 @@ def test_replay_truncated_legacy_store_falls_back_to_diff(tmp_path: Path) -> Non
     replayed = replay_stored_review(settings, diff)
     assert replayed is not None
     assert replayed.truncated is True
+
 
 
 def test_replay_stored_review_returns_committed_head(tmp_path: Path) -> None:

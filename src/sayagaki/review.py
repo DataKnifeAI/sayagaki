@@ -260,6 +260,8 @@ def replay_stored_review(settings: Settings, diff: ReviewDiff) -> Appraisal | No
         )
         if verdict == "comment" and not has_blocking:
             return None
+    if not _stored_replay_is_trustworthy(previous):
+        return None
     appraisal = _cached_appraisal(previous, diff)
     notes = list(appraisal.notes)
     notes.insert(0, "Replayed the stored appraisal for this head.")
@@ -514,6 +516,17 @@ def run_review(
         branch=diff.branch,
         notes=notes,
     )
+
+
+def _stored_replay_is_trustworthy(previous: dict) -> bool:
+    verdict = str(previous.get("verdict") or "")
+    has_blocking = any(
+        isinstance(item, dict) and item.get("blocking")
+        for item in (previous.get("findings") or [])
+    )
+    if verdict != "comment" or has_blocking:
+        return True
+    return bool(previous.get("snapshot_hash") or previous.get("content_hash"))
 
 
 def _cached_snapshot_matches(

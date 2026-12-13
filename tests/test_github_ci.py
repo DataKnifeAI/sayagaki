@@ -155,6 +155,7 @@ def test_github_publish_skips_error_verdict(
     assert github_publish() == 0
 
 
+
 @pytest.mark.skipif(not WORKFLOWS_ROOT.is_dir(), reason="sibling github-workflows checkout")
 def test_composite_action_publishes_on_request_changes_exit() -> None:
     text = (
