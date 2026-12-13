@@ -142,19 +142,30 @@ def test_disputed_finding_needs_adjudicator(tmp_path: Path) -> None:
     assert appraisal.findings[0].source == "adjudicator"
 
 
-def test_round_limit(tmp_path: Path) -> None:
+def test_round_limit_on_same_head(tmp_path: Path) -> None:
     client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
     settings = _settings(tmp_path)
     diff = _diff(tmp_path)
     run_review(settings, diff, client, verify=False, gates_only=False, again=False)
-    diff.head_sha = "ccc"
+    diff.text = f"{diff.text}\n"
     run_review(settings, diff, client, verify=False, gates_only=False, again=False)
-    diff.head_sha = "ddd"
+    diff.text = f"{diff.text}\n"
     try:
         run_review(settings, diff, client, verify=False, gates_only=False, again=False)
     except RoundLimit:
         return
-    raise AssertionError("third round should stop")
+    raise AssertionError("third model round on the same head should stop")
+
+
+def test_new_head_does_not_hit_round_limit(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    diff.text = f"{diff.text}\n"
+    run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    diff.head_sha = "ccc"
+    run_review(settings, diff, client, verify=False, gates_only=False, again=False)
 
 
 def test_replay_rejects_legacy_clean_without_coverage(tmp_path: Path) -> None:

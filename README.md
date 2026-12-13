@@ -23,7 +23,7 @@ A review engine for the [DataKnifeAI](https://github.com/DataKnifeAI) fleet. It 
 5. Call the adjudicator only when the scouts split or a finding is major.
 6. Keep settled fingerprints closed unless that file changed again.
 7. Request changes only for confirmed defects. Style notes stay notes.
-8. Stop after two rounds unless `--again` is passed.
+8. Stop after two model rounds on the same head unless `--again` is passed. A new commit on the branch starts a new head and can review again.
 
 ## Quick start
 

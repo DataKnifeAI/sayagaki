@@ -282,7 +282,16 @@ def review_diff(
             {"error": "hosted review needs SAYAGAKI_URL and SAYAGAKI_API_TOKEN for this project"},
         )
     if hosted == "ready":
-        return _post_hosted(payload)
+        preview = diff_from_text(
+            diff,
+            repo=settings.repo,
+            base_ref=base_ref or "origin/main",
+            head_sha=head_sha or "unknown",
+            branch=branch or "HEAD",
+            max_chars=settings.max_diff_chars,
+        )
+        payload["diff"] = preview.text
+        return _post_hosted(payload, client_truncated=preview.truncated)
     return _local_diff(_advisory_settings(settings), payload)
 
 
@@ -347,7 +356,8 @@ def _hosted_local(
             "again": again,
             "json": True,
             "advisory": True,
-        }
+        },
+        client_truncated=diff.truncated,
     )
 
 
@@ -470,7 +480,7 @@ def _hosted_url_error(url: str) -> str | None:
     return "hosted review URL must use HTTPS, or HTTP on loopback"
 
 
-def _post_hosted(payload: dict[str, Any]) -> ReviewOutcome:
+def _post_hosted(payload: dict[str, Any], *, client_truncated: bool = False) -> ReviewOutcome:
     base = os.environ.get("SAYAGAKI_URL", "").strip().rstrip("/")
     token = os.environ.get("SAYAGAKI_API_TOKEN", "").strip()
     url_error = _hosted_url_error(base)
@@ -502,6 +512,8 @@ def _post_hosted(payload: dict[str, Any]) -> ReviewOutcome:
     except json.JSONDecodeError:
         parsed = {"body": text}
     if response.status_code == 200:
+        if client_truncated:
+            parsed["truncated"] = bool(parsed.get("truncated")) or client_truncated
         code = 2 if parsed.get("verdict") == "request_changes" else 0
         return ReviewOutcome(True, code, "hosted", parsed)
     error = str(parsed.get("error") or f"hosted review failed ({response.status_code})")
@@ -537,19 +549,20 @@ def _load_project_env(repo: Path) -> None:
 
 
 def _advisory_settings(settings: Settings) -> Settings:
+    spend = settings.spend_dir if settings.spend_dir is not None else settings.spend_path.parent
     if settings.state_dir is not None:
         parts = settings.state_dir.parts
-        base = (
-            Path(*parts[: parts.index("__advisory__")])
+        advisory_state = (
+            settings.state_dir
             if "__advisory__" in parts
-            else settings.state_dir.parent
+            else settings.state_dir / "__advisory__" / "local"
         )
     else:
-        base = settings.repo / ".sayagaki"
+        advisory_state = settings.repo / ".sayagaki" / "__advisory__" / "local"
     return replace(
         settings,
-        state_dir=base / "__advisory__" / "local",
-        spend_dir=base,
+        state_dir=advisory_state,
+        spend_dir=spend,
     )
 
 

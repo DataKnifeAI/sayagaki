@@ -150,7 +150,7 @@ def _untracked_diff(repo: Path, paths: list[str]) -> str:
     for rel in paths:
         full = repo / rel
         try:
-            if not full.is_file():
+            if full.is_symlink() or not full.is_file():
                 continue
             size = full.stat().st_size
         except OSError:
@@ -269,6 +269,7 @@ def collect_diff(
             check=False,
             capture_output=True,
             text=True,
+            env=_git_env(),
         )
         if probe.returncode == 0 and since != head_sha:
             diff_from = since

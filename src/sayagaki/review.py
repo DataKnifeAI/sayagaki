@@ -302,7 +302,8 @@ def run_review(
     ):
         return _cached_appraisal(previous, diff)
 
-    if not gates_only and rounds_done >= settings.max_rounds and not again:
+    same_head = bool(diff.head_sha) and previous.get("last_head") == diff.head_sha
+    if not gates_only and rounds_done >= settings.max_rounds and not again and same_head:
         raise RoundLimit(
             f"This branch already has {rounds_done} review rounds. Pass --again to run another."
         )

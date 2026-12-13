@@ -99,7 +99,7 @@ A model review stops before the call when any of these is already used:
 
 | Limit | Default |
 |-------|---------|
-| Rounds on one branch | 2, unless `--again` |
+| Rounds on one branch head | 2, unless `--again` |
 | Same head reviewed again | skipped, no model call |
 | Model reviews in a rolling hour | 6 |
 | Model reviews for one repository in a rolling day | 8 |

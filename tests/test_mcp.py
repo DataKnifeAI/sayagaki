@@ -489,6 +489,20 @@ def test_hosted_review_diff_binds_project_repository(tmp_path: Path, monkeypatch
     assert payloads[0]["advisory"] is True
 
 
+def test_advisory_checkpoint_uses_per_repo_state_dir(tmp_path: Path) -> None:
+    from sayagaki.mcp import _advisory_settings
+
+    repo_a_state = tmp_path / "ledger" / "repo-a"
+    repo_b_state = tmp_path / "ledger" / "repo-b"
+    repo_a_state.mkdir(parents=True)
+    repo_b_state.mkdir(parents=True)
+    a = _advisory_settings(replace(_settings(tmp_path), state_dir=repo_a_state))
+    b = _advisory_settings(replace(_settings(tmp_path), state_dir=repo_b_state))
+    assert a.state_dir == repo_a_state / "__advisory__" / "local"
+    assert b.state_dir == repo_b_state / "__advisory__" / "local"
+    assert a.spend_dir == b.spend_dir == tmp_path / "ledger"
+
+
 def test_review_diff_does_not_advance_cli_checkpoint(tmp_path: Path, monkeypatch) -> None:
     _clear_hosted(monkeypatch)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
