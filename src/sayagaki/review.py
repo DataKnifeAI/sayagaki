@@ -192,6 +192,14 @@ def replay_stored_review(settings: Settings, diff: ReviewDiff) -> Appraisal | No
         return None
     if str(previous.get("last_head") or "") != diff.head_sha:
         return None
+    if not coverage_complete(previous):
+        verdict = str(previous.get("verdict") or "")
+        has_blocking = any(
+            isinstance(item, dict) and item.get("blocking")
+            for item in (previous.get("findings") or [])
+        )
+        if verdict == "comment" and not has_blocking:
+            return None
     appraisal = _cached_appraisal(previous, diff)
     notes = list(appraisal.notes)
     notes.insert(0, "Replayed the stored appraisal for this head.")
@@ -399,6 +407,7 @@ def run_review(
             changed_paths=diff.paths,
             summary=summary,
             coverage_complete=covered,
+            truncated=diff.truncated,
         )
         if save_review_record(
             settings.state_path,
@@ -463,7 +472,7 @@ def _cached_appraisal(previous: dict, diff: ReviewDiff) -> Appraisal:
         calls=[],
         round=int(previous.get("rounds") or 1),
         incremental=diff.incremental,
-        truncated=diff.truncated,
+        truncated=bool(previous.get("truncated")),
         base_ref=diff.base_ref,
         head_sha=diff.head_sha,
         branch=diff.branch,

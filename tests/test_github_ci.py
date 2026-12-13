@@ -156,9 +156,10 @@ def test_github_publish_skips_error_verdict(
 
 
 @pytest.mark.skipif(not WORKFLOWS_ROOT.is_dir(), reason="sibling github-workflows checkout")
-def test_composite_action_skips_publish_when_review_fails() -> None:
+def test_composite_action_publishes_on_request_changes_exit() -> None:
     text = (
         WORKFLOWS_ROOT / ".github/actions/sayagaki-review/action.yml"
     ).read_text(encoding="utf-8")
-    assert "steps.review.outcome == 'success'" in text
-    assert "always()" not in text
+    assert "continue-on-error: true" in text
+    assert "steps.review.outputs.exit_code == '2'" in text
+    assert "GITHUB_EVENT_ACTION" not in text

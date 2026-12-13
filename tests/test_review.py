@@ -155,6 +155,39 @@ def test_round_limit(tmp_path: Path) -> None:
     raise AssertionError("third round should stop")
 
 
+def test_replay_rejects_legacy_clean_without_coverage(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    save_state(
+        settings.state_path,
+        {
+            "reviews": {
+                "work|main": {
+                    "rounds": 1,
+                    "last_head": "bbb",
+                    "closed": [],
+                    "findings": [],
+                    "verdict": "comment",
+                    "summary": "No defects found in this appraisal.",
+                }
+            }
+        },
+    )
+    assert replay_stored_review(settings, diff) is None
+
+
+def test_replay_persists_truncated_from_store(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    diff.truncated = True
+    run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    diff.truncated = False
+    replayed = replay_stored_review(settings, diff)
+    assert replayed is not None
+    assert replayed.truncated is True
+
+
 def test_replay_stored_review_returns_committed_head(tmp_path: Path) -> None:
     client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
     settings = _settings(tmp_path)

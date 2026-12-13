@@ -162,6 +162,7 @@ def review_record(
     changed_paths: set[str],
     summary: str = "",
     coverage_complete: bool = False,
+    truncated: bool = False,
 ) -> dict[str, Any]:
     closed = set(previous.get("closed") or [])
     open_before = {
@@ -188,6 +189,7 @@ def review_record(
         "verdict": "request_changes" if any(item.blocking for item in stored) else "comment",
         "summary": summary,
         "coverage_complete": bool(coverage_complete),
+        "truncated": bool(truncated),
         "revision": record_revision(previous),
     }
 
