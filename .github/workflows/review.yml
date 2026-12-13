@@ -3,6 +3,7 @@ name: Sayagaki review
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       again:
@@ -22,3 +23,4 @@ jobs:
     with:
       runner: ${{ vars.SAYAGAKI_RUNNER || 'dkai-nprd' }}
       again: ${{ inputs.again || false }}
+      review_drafts: ${{ vars.SAYAGAKI_REVIEW_DRAFTS == 'true' }}

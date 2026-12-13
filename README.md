@@ -95,7 +95,7 @@ Exit codes: `0` clean or notes only, `2` blocking findings, `3` round limit or b
 | `SAYAGAKI_MAX_REVIEWS_PER_HOUR` | Model reviews in a rolling hour, default `6` |
 | `SAYAGAKI_MAX_REVIEWS_PER_REPO_PER_DAY` | Model reviews for one repository in a rolling day, default `8` |
 
-Other repositories attach with the reusable workflow in [docs/RUNNERS.md](docs/RUNNERS.md). A clean appraisal approves the pull request. Blocking findings request changes. Notes stay in the approval body and do not block it.
+Other repositories attach with the reusable workflow in [docs/RUNNERS.md](docs/RUNNERS.md). Draft review is off unless `SAYAGAKI_REVIEW_DRAFTS` is `true`. A clean appraisal approves the pull request. Blocking findings request changes. Notes stay in the approval body and do not block it.
 
 `sayagaki.toml` in the reviewed repo can set the same model roles.
 

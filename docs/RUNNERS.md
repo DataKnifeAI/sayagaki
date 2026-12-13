@@ -42,22 +42,31 @@ On the repository:
 | `SAYAGAKI_URL` | variable | `https://sayagaki.dataknife.net` for GitHub-hosted runners, or `http://sayagaki.sayagaki.svc.cluster.local` for runners in the same cluster |
 | `SAYAGAKI_API_TOKEN` | secret | the same token stored in `sayagaki-api-token` |
 | `SAYAGAKI_RUNNER` | variable | leave unset to use `dkai-nprd` |
+| `SAYAGAKI_REVIEW_DRAFTS` | variable | leave unset or any value other than `true` to skip draft pull requests |
 
 The nprd scale set `dkai-nprd` is the default runner. GitHub-hosted runners can still be selected with `SAYAGAKI_RUNNER=ubuntu-latest`.
 
-Other repositories call the reusable workflow:
+Other repositories call the reusable workflow. Include `ready_for_review` so a draft is reviewed after it is marked ready:
 
 ```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
 jobs:
   review:
     uses: DataKnifeAI/sayagaki/.github/workflows/reusable-review.yml@main
     secrets:
       SAYAGAKI_API_TOKEN: ${{ secrets.SAYAGAKI_API_TOKEN }}
+    with:
+      review_drafts: ${{ vars.SAYAGAKI_REVIEW_DRAFTS == 'true' }}
 ```
+
+Draft review is off by default. Set `SAYAGAKI_REVIEW_DRAFTS=true` to review drafts. Fork pull requests stay skipped. When draft review is off, a draft is reviewed after it is marked ready, if the caller listens for `ready_for_review`.
 
 The composite action is `DataKnifeAI/sayagaki/.github/actions/review@main` when a caller wants the review step inside its own job.
 
-The workflow checks out the pull request, posts the diff, and submits a GitHub review. A `comment` verdict with no blocking findings approves the pull request. `request_changes` requests changes and fails the job. Notes stay on the approval and do not block it. Pass `approve: false` to comment instead of approving. GitHub must allow Actions to approve pull requests, otherwise the approve call is rejected.
+The workflow checks out the pull request, posts the diff, and submits a GitHub review. A `comment` verdict with no blocking findings approves the pull request. That approval is a pull request review, and the verdict name `comment` means there is nothing blocking. `request_changes` submits a request-changes review and fails the job. Notes stay on the approval and do not block it. Pass `approve: false` to post a plain pull request comment instead of approving. A failed review payload also posts a plain comment. GitHub must allow Actions to approve pull requests, otherwise the approve call is rejected.
 
 ## Spend limits
 
