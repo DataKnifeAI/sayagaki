@@ -11,8 +11,6 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from sayagaki.approval import publish_github_review
-
 
 def require_publisher() -> None:
     """Fail closed when this process is not running the trusted publisher package."""
@@ -167,6 +165,8 @@ def github_publish() -> int:
         print("No appraisal payload to submit.")
         return 0
     data = json.loads(review_path.read_text(encoding="utf-8"))
+    from sayagaki.approval import publish_github_review
+
     label, payload, kind = publish_github_review(
         data,
         approve=os.environ.get("APPROVE", "true").lower() == "true",

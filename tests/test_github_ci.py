@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -30,6 +33,22 @@ def test_github_check_config_requires_secrets(monkeypatch: pytest.MonkeyPatch) -
 def test_github_install_requires_publisher_path(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("SAYAGAKI_PUBLISHER_PATH", raising=False)
     assert github_install() == 1
+
+
+def test_github_install_starts_without_package_dependencies() -> None:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT / "src")
+    env.pop("SAYAGAKI_PUBLISHER_PATH", None)
+    completed = subprocess.run(
+        [sys.executable, "-S", "-m", "sayagaki", "github-install"],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert completed.returncode == 1
+    assert "SAYAGAKI_PUBLISHER_PATH" in completed.stdout
+    assert "dotenv" not in completed.stderr
 
 
 def test_sayagaki_review_caller_points_at_github_workflows() -> None:
