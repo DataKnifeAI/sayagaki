@@ -1,0 +1,13 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sayagaki-deploy
+  namespace: sayagaki-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sayagaki-deploy
+subjects:
+  - kind: ServiceAccount
+    name: sayagaki-deploy
+    namespace: sayagaki-ci

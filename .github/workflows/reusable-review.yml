@@ -23,6 +23,11 @@ on:
         type: boolean
         required: false
         default: true
+      review_drafts:
+        description: Review draft pull requests. Default is off.
+        type: boolean
+        required: false
+        default: false
     secrets:
       SAYAGAKI_API_TOKEN:
         required: true
@@ -33,7 +38,12 @@ permissions:
 
 jobs:
   review:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event_name != 'pull_request' ||
+      (
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        (github.event.pull_request.draft == false || inputs.review_drafts)
+      )
     runs-on: ${{ inputs.runner }}
     steps:
       - uses: actions/checkout@v4

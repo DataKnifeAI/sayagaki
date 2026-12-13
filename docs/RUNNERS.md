@@ -6,6 +6,12 @@ Sayagaki runs in the cluster. GitHub Actions runners send the pull request diff 
 
 Target **nprd-apps**. Review jobs and runners stay off prd, the same split as the ARC reinstall plan.
 
+GitHub is the source of truth. A push to `main` mirrors to [dk-raas/dkai/agents/sayagaki](https://gitlab.com/dk-raas/dkai/agents/sayagaki). GitLab CI then builds `library/sayagaki` and `library/sayagaki-operator`, tags both with the short commit SHA, and rolls the operator and review Deployment on nprd-apps. GitLab `main` must accept updates only from the mirror identity. A direct GitLab push must not be able to start a release that skipped GitHub `make verify`.
+
+The deploy job reads the project file variable `SAYAGAKI_CONFIG` and the kubeconfig variable `NPRD_APPS_KUBECONFIG`. The example routing file is `deploy/nprd-config.example.yaml`. The job does not use `PRD_APPS_KUBECONFIG` or `FACELESS_CONFIG`, because that group file routes other projects to prd-apps. The deploy identity lives in `sayagaki-ci` and is applied with `kubectl apply -k config/ci`. Operator ClusterRole and ClusterRoleBinding stay with the privileged install. The deploy job applies the CRD, operator namespace, operator Deployment, and review resource. It does not apply operator RBAC.
+
+The manual install below is the first-time path. Later operator updates come from that pipeline.
+
 1. Build and publish `harbor.dataknife.net/library/sayagaki:0.1.0` and `harbor.dataknife.net/library/sayagaki-operator:0.1.0`.
 2. Put `harbor-registry-secret` in `sayagaki-system` and `sayagaki`.
 3. Install the operator:
@@ -36,22 +42,31 @@ On the repository:
 | `SAYAGAKI_URL` | variable | `https://sayagaki.dataknife.net` for GitHub-hosted runners, or `http://sayagaki.sayagaki.svc.cluster.local` for runners in the same cluster |
 | `SAYAGAKI_API_TOKEN` | secret | the same token stored in `sayagaki-api-token` |
 | `SAYAGAKI_RUNNER` | variable | leave unset to use `dkai-nprd` |
+| `SAYAGAKI_REVIEW_DRAFTS` | variable | leave unset or any value other than `true` to skip draft pull requests |
 
 The nprd scale set `dkai-nprd` is the default runner. GitHub-hosted runners can still be selected with `SAYAGAKI_RUNNER=ubuntu-latest`.
 
-Other repositories call the reusable workflow:
+Other repositories call the reusable workflow. Include `ready_for_review` so a draft is reviewed after it is marked ready:
 
 ```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
 jobs:
   review:
     uses: DataKnifeAI/sayagaki/.github/workflows/reusable-review.yml@main
     secrets:
       SAYAGAKI_API_TOKEN: ${{ secrets.SAYAGAKI_API_TOKEN }}
+    with:
+      review_drafts: ${{ vars.SAYAGAKI_REVIEW_DRAFTS == 'true' }}
 ```
+
+Draft review is off by default. Set `SAYAGAKI_REVIEW_DRAFTS=true` to review drafts. Fork pull requests stay skipped. When draft review is off, a draft is reviewed after it is marked ready, if the caller listens for `ready_for_review`.
 
 The composite action is `DataKnifeAI/sayagaki/.github/actions/review@main` when a caller wants the review step inside its own job.
 
-The workflow checks out the pull request, posts the diff, and submits a GitHub review. A `comment` verdict with no blocking findings approves the pull request. `request_changes` requests changes and fails the job. Notes stay on the approval and do not block it. Pass `approve: false` to comment instead of approving. GitHub must allow Actions to approve pull requests, otherwise the approve call is rejected.
+The workflow checks out the pull request, posts the diff, and submits a GitHub review. A `comment` verdict with no blocking findings approves the pull request. That approval is a pull request review, and the verdict name `comment` means there is nothing blocking. `request_changes` submits a request-changes review and fails the job. Notes stay on the approval and do not block it. Pass `approve: false` to post a plain pull request comment instead of approving. A failed review payload also posts a plain comment. GitHub must allow Actions to approve pull requests, otherwise the approve call is rejected.
 
 ## Spend limits
 

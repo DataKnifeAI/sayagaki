@@ -1,0 +1,9 @@
+resources:
+  - namespace.yaml
+  - service_account.yaml
+  - role.yaml
+  - role_binding.yaml
+  - operator_role.yaml
+  - operator_role_binding.yaml
+  - review_role.yaml
+  - review_role_binding.yaml
