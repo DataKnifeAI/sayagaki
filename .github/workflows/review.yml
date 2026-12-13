@@ -22,5 +22,5 @@ jobs:
       SAYAGAKI_API_TOKEN: ${{ secrets.SAYAGAKI_API_TOKEN }}
     with:
       runner: ${{ vars.SAYAGAKI_RUNNER || 'dkai-nprd' }}
-      again: ${{ (github.event_name == 'workflow_dispatch' && inputs.again) || (github.event_name == 'pull_request' && github.event.action == 'synchronize') }}
+      again: ${{ github.event_name == 'workflow_dispatch' && inputs.again }}
       review_drafts: ${{ vars.SAYAGAKI_REVIEW_DRAFTS == 'true' }}

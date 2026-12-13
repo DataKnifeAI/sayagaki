@@ -56,6 +56,7 @@ runs:
         SAYAGAKI_API_TOKEN: ${{ inputs.token }}
         BASE_REF: ${{ inputs.base_ref }}
         AGAIN: ${{ inputs.again }}
+        GITHUB_EVENT_ACTION: ${{ github.event.action }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
         REVIEW_JSON: ${{ runner.temp }}/sayagaki-review.json
@@ -69,33 +70,43 @@ runs:
         import json, os, urllib.error, urllib.request
         from pathlib import Path
 
+        review_path = Path(os.environ["REVIEW_JSON"])
         payload = {
             "repository": os.environ.get("GITHUB_REPOSITORY", "local"),
             "branch": os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME") or "HEAD",
             "base_ref": f"origin/{os.environ['BASE_REF']}",
             "head_sha": os.environ.get("HEAD_SHA", "unknown"),
             "diff": Path(os.environ["REVIEW_DIFF"]).read_text(encoding="utf-8"),
-            "again": os.environ.get("AGAIN", "false").lower() == "true",
             "json": True,
         }
-        req = urllib.request.Request(
-            os.environ["SAYAGAKI_URL"].rstrip("/") + "/v1/review",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {os.environ['SAYAGAKI_API_TOKEN']}",
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
-        review_path = Path(os.environ["REVIEW_JSON"])
-        try:
-            with urllib.request.urlopen(req, timeout=180) as resp:
-                body = resp.read().decode("utf-8")
-        except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", errors="replace")
-            review_path.write_text(body, encoding="utf-8")
-            print(body)
-            raise SystemExit(1)
+        url = os.environ["SAYAGAKI_URL"].rstrip("/") + "/v1/review"
+        headers = {
+            "Authorization": f"Bearer {os.environ['SAYAGAKI_API_TOKEN']}",
+            "Content-Type": "application/json",
+        }
+        retry_sync = os.environ.get("GITHUB_EVENT_ACTION") == "synchronize"
+        again = os.environ.get("AGAIN", "false").lower() == "true"
+        body = ""
+        while True:
+            payload["again"] = again
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=180) as resp:
+                    body = resp.read().decode("utf-8")
+                break
+            except urllib.error.HTTPError as exc:
+                body = exc.read().decode("utf-8", errors="replace")
+                if retry_sync and not again and "review rounds" in body:
+                    again = True
+                    continue
+                review_path.write_text(body, encoding="utf-8")
+                print(body)
+                raise SystemExit(1)
         data = json.loads(body)
         pr_head = os.environ.get("PR_HEAD_SHA", "").strip()
         appraisal_head = str(data.get("head_sha") or "").strip()
