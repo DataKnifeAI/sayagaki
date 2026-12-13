@@ -52,6 +52,7 @@ test-operator:
     key:
       files:
         - Cargo.lock
+        - Cargo.toml
       prefix: cargo
     paths:
       - .cargo/registry
