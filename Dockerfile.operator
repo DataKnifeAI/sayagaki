@@ -5,6 +5,12 @@
 FROM rust:1.89-bookworm AS builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
+COPY crates/sayagaki-crd ./crates/sayagaki-crd
+COPY crates/sayagaki-operator/Cargo.toml ./crates/sayagaki-operator/Cargo.toml
+RUN mkdir -p crates/sayagaki-operator/src \
+    && printf 'fn main() {}\n' > crates/sayagaki-operator/src/main.rs \
+    && printf 'fn main() {}\n' > crates/sayagaki-operator/src/crdgen.rs \
+    && cargo build --release -p sayagaki-operator --bins
 COPY crates ./crates
 RUN cargo build --release -p sayagaki-operator
 

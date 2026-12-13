@@ -1,7 +1,7 @@
 //! Reconcile Sayagaki into a review Deployment, Service, PVC, and Ingress.
 
 use crate::Ctx;
-use k8s_openapi::api::apps::v1::{Deployment, DeploymentSpec};
+use k8s_openapi::api::apps::v1::{Deployment, DeploymentSpec, DeploymentStrategy};
 use k8s_openapi::api::core::v1::{
     Container, ContainerPort, EnvVar, EnvVarSource, LocalObjectReference,
     PersistentVolumeClaim, PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, PodSpec,
@@ -260,6 +260,12 @@ async fn ensure_deployment(
                 match_labels: Some(labels(name)),
                 ..Default::default()
             },
+            // The review PVC is ReadWriteOnce. Recreate stops the old pod before
+            // the replacement starts so the volume can move without a rollout stall.
+            strategy: Some(DeploymentStrategy {
+                type_: Some("Recreate".into()),
+                rolling_update: None,
+            }),
             template: PodTemplateSpec {
                 metadata: Some(ObjectMeta {
                     labels: Some(labels(name)),
