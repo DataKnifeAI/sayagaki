@@ -167,6 +167,8 @@ def review_request(
         return 400, body, "application/json"
     repo_state.mkdir(parents=True, exist_ok=True)
     scoped = replace(settings, repo=repo_state, state_dir=repo_state, spend_dir=state_root)
+    client_truncated = bool(payload.get("client_truncated"))
+    reviewed_chars = max(0, int(payload.get("reviewed_chars") or 0))
     diff = diff_from_text(
         diff_text,
         repo=repo_state,
@@ -175,6 +177,8 @@ def review_request(
         branch=branch,
         max_chars=scoped.max_diff_chars,
     )
+    if (client_truncated or reviewed_chars) and not diff.truncated:
+        diff = replace(diff, truncated=True)
     if replay:
         appraisal = replay_stored_review(scoped, diff)
         if appraisal is None:

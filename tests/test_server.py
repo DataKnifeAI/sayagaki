@@ -102,6 +102,49 @@ def test_advisory_review_does_not_share_github_state(tmp_path: Path, monkeypatch
     assert advisory_state.is_file()
 
 
+def test_client_truncated_flag_is_stored(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("sayagaki.server.HttpChatClient", _EmptyClient)
+    settings = Settings(
+        api_key="test-key",
+        base_url="http://example.invalid/v1",
+        scout_a="scout-a",
+        scout_b="scout-b",
+        adjudicator="judge",
+        effort="low",
+        timeout_s=5,
+        max_diff_chars=10_000,
+        max_rounds=2,
+        repo=tmp_path,
+        state_dir=tmp_path,
+    )
+    body = "x" * 40
+    status, raw, _ = review_request(
+        settings,
+        tmp_path,
+        {
+            "repository": "DataKnifeAI/sayagaki",
+            "branch": "topic",
+            "base_ref": "origin/main",
+            "head_sha": "abc123",
+            "gates_only": False,
+            "client_truncated": True,
+            "reviewed_chars": len(body),
+            "diff": (
+                "diff --git a/app.py b/app.py\n"
+                "--- a/app.py\n"
+                "+++ b/app.py\n"
+                f"@@ -0,0 +1,1 @@\n+{body}\n"
+            ),
+        },
+    )
+    assert status == 200
+    payload = json.loads(raw)
+    assert payload["truncated"] is True
+    state = json.loads((tmp_path / "DataKnifeAI-sayagaki" / "state.json").read_text(encoding="utf-8"))
+    record = next(iter(state["reviews"].values()))
+    assert record["truncated"] is True
+
+
 def test_review_requires_bearer(tmp_path: Path) -> None:
     handler = _handler(_settings(tmp_path), tmp_path, "runner-token")
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)

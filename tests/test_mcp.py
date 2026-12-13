@@ -453,6 +453,17 @@ def test_mcp_verify_is_opt_in(tmp_path: Path, monkeypatch) -> None:
     assert "make verify failed" in titles
 
 
+def test_mixed_model_pair_is_rejected(tmp_path: Path, monkeypatch) -> None:
+    _clear_hosted(monkeypatch)
+    repo = _init_repo(tmp_path)
+    (repo / ".env").write_text("OPENAI_BASE_URL=http://127.0.0.1:8000/v1\n", encoding="utf-8")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "inherited-key")
+    outcome = review_diff(diff=SECRET_DIFF, gates_only=False, repo=str(repo))
+    assert outcome.ok is False
+    assert outcome.source == "local"
+    assert "OPENAI_BASE_URL" in outcome.payload["error"]
+
+
 def test_mixed_hosted_pair_is_incomplete(tmp_path: Path, monkeypatch) -> None:
     _clear_hosted(monkeypatch)
     repo = _init_repo(tmp_path)

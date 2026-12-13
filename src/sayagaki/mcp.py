@@ -393,6 +393,9 @@ def _local_repo(
         return ReviewOutcome(False, 3, "local", {"error": str(exc)})
     client = None
     if not gates_only:
+        mixed = _local_model_mixed_error()
+        if mixed is not None:
+            return mixed
         if not settings.api_key:
             return ReviewOutcome(
                 False,
@@ -436,6 +439,9 @@ def _local_diff(settings: Settings, payload: dict[str, Any]) -> ReviewOutcome:
     gates_only = bool(payload.get("gates_only"))
     client = None
     if not gates_only:
+        mixed = _local_model_mixed_error()
+        if mixed is not None:
+            return mixed
         if not settings.api_key:
             return ReviewOutcome(
                 False,
@@ -491,6 +497,10 @@ def _post_hosted(payload: dict[str, Any], *, client_truncated: bool = False) -> 
         timeout = float(timeout_raw)
     except ValueError:
         timeout = 180.0
+    if client_truncated:
+        payload = dict(payload)
+        payload["client_truncated"] = True
+        payload["reviewed_chars"] = len(str(payload.get("diff") or ""))
     try:
         response = httpx.post(
             f"{base}/v1/review",
@@ -542,6 +552,30 @@ def _hosted_pair_mixed() -> bool:
     url_from_project = project_loaded_key("SAYAGAKI_URL")
     token_from_project = project_loaded_key("SAYAGAKI_API_TOKEN")
     return url_from_project != token_from_project
+
+
+def _model_pair_mixed() -> bool:
+    key_from_project = project_loaded_key("OPENROUTER_API_KEY") or project_loaded_key(
+        "OPENAI_API_KEY"
+    )
+    url_from_project = project_loaded_key("OPENAI_BASE_URL")
+    return key_from_project != url_from_project
+
+
+def _local_model_mixed_error() -> ReviewOutcome | None:
+    if not _model_pair_mixed():
+        return None
+    return ReviewOutcome(
+        False,
+        3,
+        "local",
+        {
+            "error": (
+                "OPENAI_BASE_URL and the model API key must both come from this "
+                "project's .env or both from the launch environment"
+            ),
+        },
+    )
 
 
 def _load_project_env(repo: Path) -> None:

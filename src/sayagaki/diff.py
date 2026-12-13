@@ -150,7 +150,16 @@ def _untracked_diff(repo: Path, paths: list[str]) -> str:
     for rel in paths:
         full = repo / rel
         try:
-            if full.is_symlink() or not full.is_file():
+            if full.is_symlink():
+                target = os.readlink(full)
+                chunks.append(f"diff --git a/{rel} b/{rel}")
+                chunks.append("new file mode 120000")
+                chunks.append("--- /dev/null")
+                chunks.append(f"+++ b/{rel}")
+                chunks.append("@@ -0,0 +1,1 @@")
+                chunks.append(f"+{target}")
+                continue
+            if not full.is_file():
                 continue
             size = full.stat().st_size
         except OSError:

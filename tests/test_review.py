@@ -367,7 +367,7 @@ def test_repeat_after_incremental_review_reuses_snapshot(tmp_path: Path) -> None
     repeat = collect_diff(tmp_path, base=init_sha, since=incremental.head_sha)
     assert repeat.incremental is False
     cached = run_review(settings, repeat, client, verify=False, gates_only=False, again=False)
-    assert cached.round == 2
+    assert cached.round == 1
     assert client.roles == ["scout_a", "scout_b", "scout_a", "scout_b"]
 
 

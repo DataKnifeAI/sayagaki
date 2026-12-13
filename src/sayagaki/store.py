@@ -148,7 +148,7 @@ def _rounds_after(previous: dict[str, Any], *, head_sha: str, coverage_complete_
         return 1
     same_head = str(previous.get("last_head") or "") == head_sha
     if not same_head:
-        return prev_rounds + 1
+        return 1
     if not coverage_complete(previous):
         return prev_rounds if coverage_complete_now else prev_rounds + 1
     return prev_rounds + 1
@@ -166,7 +166,6 @@ def review_record(
     content_hash: str = "",
     snapshot_hash: str = "",
     verified: bool = False,
-    truncated: bool = False,
     reviewed_chars: int = 0,
 ) -> dict[str, Any]:
     closed = set(previous.get("closed") or [])
@@ -199,7 +198,6 @@ def review_record(
         "verdict": "request_changes" if any(item.blocking for item in stored) else "comment",
         "summary": summary,
         "coverage_complete": bool(coverage_complete),
-        "truncated": bool(truncated),
         "revision": record_revision(previous),
     }
 

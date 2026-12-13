@@ -290,7 +290,8 @@ def run_review(
     state = load_state(settings.state_path)
     key = review_key(diff.branch, diff.base_ref)
     previous = prior_review(state, key)
-    rounds_done = int(previous.get("rounds") or 0)
+    head_matches = bool(diff.head_sha) and previous.get("last_head") == diff.head_sha
+    rounds_done = int(previous.get("rounds") or 0) if head_matches else 0
     content_hash = hashlib.sha256(diff.text.encode("utf-8")).hexdigest()
     snapshot_hash = diff.snapshot_hash or snapshot_digest(diff.text)
     if (
@@ -302,8 +303,7 @@ def run_review(
     ):
         return _cached_appraisal(previous, diff)
 
-    same_head = bool(diff.head_sha) and previous.get("last_head") == diff.head_sha
-    if not gates_only and rounds_done >= settings.max_rounds and not again and same_head:
+    if not gates_only and rounds_done >= settings.max_rounds and not again:
         raise RoundLimit(
             f"This branch already has {rounds_done} review rounds. Pass --again to run another."
         )
@@ -485,7 +485,6 @@ def run_review(
             content_hash=content_hash,
             snapshot_hash=snapshot_hash,
             verified=verify,
-            truncated=diff.truncated,
             reviewed_chars=len(diff.text),
         )
         if save_review_record(
