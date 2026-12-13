@@ -777,6 +777,7 @@ def test_scout_retry_recovers_one_failed_reply(tmp_path: Path) -> None:
         settings, _diff(tmp_path), client, verify=False, gates_only=False, again=False
     )
     assert client.scout_b_calls == 2
+    assert [call.ok for call in appraisal.calls if call.role == "scout_b"] == [False, True]
     assert appraisal.verdict == "comment"
     assert not any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
     review = prior_review(load_state(settings.state_path), "work|main")

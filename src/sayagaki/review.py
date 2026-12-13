@@ -368,6 +368,7 @@ def run_review(
                 payload_b, call_b = future_b.result()
             payload_a, call_a = _checked_scout(payload_a, call_a)
             payload_b, call_b = _checked_scout(payload_b, call_b)
+            calls.extend([call_a, call_b])
             if not call_a.ok:
                 payload_a, call_a = _checked_scout(
                     *client.complete(
@@ -377,6 +378,7 @@ def run_review(
                         user=user,
                     )
                 )
+                calls.append(call_a)
             if not call_b.ok:
                 payload_b, call_b = _checked_scout(
                     *client.complete(
@@ -386,7 +388,7 @@ def run_review(
                         user=user,
                     )
                 )
-            calls.extend([call_a, call_b])
+                calls.append(call_b)
             incomplete = not call_a.ok or not call_b.ok
             adjudication_ok = True
             if not call_a.ok and not call_b.ok:
@@ -412,18 +414,19 @@ def run_review(
                 ]
                 judged: list[Finding] = []
                 if disputed or needs_judge:
+                    judge_user = adjudicator_user(
+                        diff.text,
+                        [
+                            item.to_dict()
+                            for item in disputed + confirmed
+                            if item.severity in BLOCKING or item in disputed
+                        ],
+                    )
                     judge_payload, judge_call = client.complete(
                         role="adjudicator",
                         model=settings.adjudicator,
                         system=ADJUDICATOR_SYSTEM,
-                        user=adjudicator_user(
-                            diff.text,
-                            [
-                                item.to_dict()
-                                for item in disputed + confirmed
-                                if item.severity in BLOCKING or item in disputed
-                            ],
-                        ),
+                        user=judge_user,
                     )
                     calls.append(judge_call)
                     if not (
@@ -433,14 +436,7 @@ def run_review(
                             role="adjudicator",
                             model=settings.adjudicator,
                             system=ADJUDICATOR_SYSTEM,
-                            user=adjudicator_user(
-                                diff.text,
-                                [
-                                    item.to_dict()
-                                    for item in disputed + confirmed
-                                    if item.severity in BLOCKING or item in disputed
-                                ],
-                            ),
+                            user=judge_user,
                         )
                         calls.append(judge_call)
                     if judge_call.ok and _adjudication_schema_ok(judge_payload, disputed):
