@@ -1,10 +1,11 @@
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from sayagaki.approval import review_event
 from sayagaki.config import Settings
-from sayagaki.diff import ReviewDiff
+from sayagaki.diff import ReviewDiff, collect_diff
 from sayagaki.fingerprint import fingerprint_for, stamp
 from sayagaki.models import Finding, ModelCall
 from sayagaki.review import RoundLimit, merge_scouts, replay_stored_review, run_review
@@ -247,6 +248,86 @@ def test_same_head_with_changed_content_is_reviewed_again(tmp_path: Path) -> Non
     diff.text = "+ return total + tax\n"
     second = run_review(settings, diff, client, verify=False, gates_only=False, again=False)
     assert second.round == 2
+    assert client.roles == ["scout_a", "scout_b", "scout_a", "scout_b"]
+
+
+def test_unverified_appraisal_is_not_reused_for_verify(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    (tmp_path / "Makefile").write_text("verify:\n\tfalse\n", encoding="utf-8")
+    second = run_review(settings, diff, client, verify=True, gates_only=False, again=False)
+    assert second.verdict == "request_changes"
+    assert any(item.title == "make verify failed" for item in second.findings)
+
+
+def test_legacy_state_without_hash_reuses_unchanged_head(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    run_review(settings, diff, client, verify=False, gates_only=False, again=True)
+    state = load_state(settings.state_path)
+    item = state["reviews"]["work|main"]
+    item.pop("content_hash", None)
+    item.pop("snapshot_hash", None)
+    save_state(settings.state_path, state)
+    cached = run_review(settings, diff, client, verify=False, gates_only=False, again=False)
+    assert cached.round == 2
+    assert client.roles == ["scout_a", "scout_b", "scout_a", "scout_b"]
+
+
+def test_truncated_prefix_does_not_reuse_different_full_diff(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    first = _diff(tmp_path)
+    first.text = "A" * 20
+    first.truncated = True
+    first.snapshot_hash = "full-one"
+    run_review(settings, first, client, verify=False, gates_only=False, again=False)
+    second = _diff(tmp_path)
+    second.text = "A" * 20
+    second.truncated = True
+    second.snapshot_hash = "full-two"
+    appraisal = run_review(settings, second, client, verify=False, gates_only=False, again=False)
+    assert appraisal.round == 2
+    assert client.roles == ["scout_a", "scout_b", "scout_a", "scout_b"]
+
+
+def test_repeat_after_incremental_review_reuses_snapshot(tmp_path: Path) -> None:
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git("init", "-b", "main")
+    git("config", "user.email", "dev@example.com")
+    git("config", "user.name", "Dev")
+    (tmp_path / "app.py").write_text("print('one')\n", encoding="utf-8")
+    git("add", "app.py")
+    git("commit", "-m", "init")
+    init_sha = subprocess.run(
+        ["git", "-C", str(tmp_path), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    (tmp_path / "app.py").write_text("print('two')\n", encoding="utf-8")
+    git("add", "app.py")
+    git("commit", "-m", "two")
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    first = collect_diff(tmp_path, base=init_sha)
+    run_review(settings, first, client, verify=False, gates_only=False, again=False)
+    (tmp_path / "app.py").write_text("print('three')\n", encoding="utf-8")
+    git("add", "app.py")
+    git("commit", "-m", "three")
+    incremental = collect_diff(tmp_path, base=init_sha, since=first.head_sha)
+    assert incremental.incremental is True
+    run_review(settings, incremental, client, verify=False, gates_only=False, again=False)
+    repeat = collect_diff(tmp_path, base=init_sha, since=incremental.head_sha)
+    assert repeat.incremental is False
+    cached = run_review(settings, repeat, client, verify=False, gates_only=False, again=False)
+    assert cached.round == 2
     assert client.roles == ["scout_a", "scout_b", "scout_a", "scout_b"]
 
 

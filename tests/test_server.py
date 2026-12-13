@@ -50,6 +50,58 @@ def test_gates_only_review_finds_secret(tmp_path: Path) -> None:
     assert "super-secret-value" not in body
 
 
+class _EmptyClient:
+    def __init__(self, settings) -> None:
+        self.settings = settings
+
+    def complete(self, *, role: str, model: str, system: str, user: str):
+        from sayagaki.models import ModelCall
+
+        return {"findings": []}, ModelCall(role=role, model=model, ok=True, latency_ms=1)
+
+
+def test_advisory_review_does_not_share_github_state(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("sayagaki.server.HttpChatClient", _EmptyClient)
+    settings = _settings(tmp_path)
+    settings = Settings(
+        api_key="test-key",
+        base_url=settings.base_url,
+        scout_a=settings.scout_a,
+        scout_b=settings.scout_b,
+        adjudicator=settings.adjudicator,
+        effort=settings.effort,
+        timeout_s=settings.timeout_s,
+        max_diff_chars=settings.max_diff_chars,
+        max_rounds=settings.max_rounds,
+        repo=settings.repo,
+        state_dir=settings.state_dir,
+    )
+    payload = {
+        "repository": "DataKnifeAI/sayagaki",
+        "branch": "topic",
+        "base_ref": "origin/main",
+        "head_sha": "abc123",
+        "gates_only": False,
+        "diff": (
+            "diff --git a/app.py b/app.py\n"
+            "--- a/app.py\n"
+            "+++ b/app.py\n"
+            "@@ -0,0 +1,1 @@\n"
+            '+print("ok")\n'
+        ),
+    }
+    review_request(settings, tmp_path, payload)
+    github_state = tmp_path / "DataKnifeAI-sayagaki" / "state.json"
+    github = json.loads(github_state.read_text(encoding="utf-8"))
+    advisory_payload = dict(payload)
+    advisory_payload["advisory"] = True
+    advisory_payload["diff"] = payload["diff"] + "+print('advisory')\n"
+    review_request(settings, tmp_path, advisory_payload)
+    assert json.loads(github_state.read_text(encoding="utf-8")) == github
+    advisory_state = tmp_path / "__advisory__" / "DataKnifeAI-sayagaki" / "state.json"
+    assert advisory_state.is_file()
+
+
 def test_review_requires_bearer(tmp_path: Path) -> None:
     handler = _handler(_settings(tmp_path), tmp_path, "runner-token")
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)

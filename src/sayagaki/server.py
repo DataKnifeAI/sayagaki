@@ -124,6 +124,13 @@ def replay_request(
     return review_request(settings, state_root, payload)
 
 
+def _repo_slug(repository: str) -> str | None:
+    slug = _SLUG.sub("-", repository).strip("-") or "local"
+    if slug in {".", ".."}:
+        return None
+    return slug
+
+
 def _authorized(header: str, token: str) -> bool:
     prefix = "Bearer "
     if not header.startswith(prefix):
@@ -145,8 +152,19 @@ def review_request(
     replay = bool(payload.get("replay"))
     as_json = bool(payload.get("json", True))
 
-    slug = _SLUG.sub("-", repository).strip("-") or "local"
-    repo_state = state_root / slug
+    slug = _repo_slug(repository)
+    if slug is None:
+        body = json.dumps({"error": "repository identity is not allowed"}) + "\n"
+        return 400, body, "application/json"
+    advisory = bool(payload.get("advisory"))
+    if advisory:
+        repo_state = (state_root / "__advisory__" / slug).resolve()
+    else:
+        repo_state = (state_root / slug).resolve()
+    root = state_root.resolve()
+    if root not in repo_state.parents:
+        body = json.dumps({"error": "repository identity is not allowed"}) + "\n"
+        return 400, body, "application/json"
     repo_state.mkdir(parents=True, exist_ok=True)
     scoped = replace(settings, repo=repo_state, state_dir=repo_state)
     diff = diff_from_text(

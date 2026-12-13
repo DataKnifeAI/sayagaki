@@ -7,7 +7,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from dotenv import dotenv_values
+from dotenv import dotenv_values, load_dotenv
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_SCOUT_A = "z-ai/glm-5.3-flash"
@@ -57,13 +57,24 @@ def apply_project_env(repo: Path) -> None:
     path = repo / ".env"
     if not path.is_file():
         return
-    for key, value in dotenv_values(path).items():
+    raw = dotenv_values(path, interpolate=False)
+    launch_kept: set[str] = set()
+    for key, value in raw.items():
         if not key or value is None:
             continue
         if os.environ.get(key, "").strip():
+            launch_kept.add(key)
+    # load_dotenv(override=False) expands references against launch values.
+    load_dotenv(path, override=False)
+    for key, value in raw.items():
+        if not key or value is None or key in launch_kept:
             continue
-        os.environ[key] = value
-        _DOTENV_KEYS.add(key)
+        if key in os.environ:
+            _DOTENV_KEYS.add(key)
+
+
+def project_loaded_key(name: str) -> bool:
+    return name in _DOTENV_KEYS
 
 
 def _toml(repo: Path) -> dict:

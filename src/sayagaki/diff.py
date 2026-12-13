@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,6 +48,7 @@ class ReviewDiff:
     files: list[FileChange]
     incremental: bool
     truncated: bool
+    snapshot_hash: str = ""
 
     @property
     def paths(self) -> set[str]:
@@ -87,14 +89,42 @@ def resolve_base(repo: Path, requested: str | None) -> str:
     return "HEAD"
 
 
+def _internal_review_path(rel: str) -> bool:
+    cleaned = rel.replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    cleaned = cleaned.lstrip("/")
+    return cleaned == ".sayagaki" or cleaned.startswith(".sayagaki/")
+
+
 def _untracked(repo: Path) -> list[str]:
     out = git(repo, "ls-files", "--others", "--exclude-standard")
     paths = []
     for line in out.splitlines():
         path = line.strip()
-        if path:
+        if path and not _internal_review_path(path):
             paths.append(path)
     return paths
+
+
+def _collect_text(repo: Path, diff_from: str) -> str:
+    tracked = git(
+        repo,
+        "diff",
+        "--no-color",
+        "--find-renames",
+        diff_from,
+        "--",
+        ".",
+        ":(exclude).sayagaki",
+        ":(exclude).sayagaki/**",
+    )
+    extra = _untracked_diff(repo, _untracked(repo))
+    return "\n".join(part for part in (tracked, extra) if part).strip()
+
+
+def snapshot_digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _untracked_diff(repo: Path, paths: list[str]) -> str:
@@ -181,6 +211,7 @@ def diff_from_text(
 ) -> ReviewDiff:
     body = text.strip()
     truncated = False
+    snapshot_hash = snapshot_digest(body)
     if len(body) > max_chars:
         body = body[:max_chars] + "\n\n[sayagaki: diff truncated]\n"
         truncated = True
@@ -194,6 +225,7 @@ def diff_from_text(
         files=parse_files(body),
         incremental=False,
         truncated=truncated,
+        snapshot_hash=snapshot_hash,
     )
 
 
@@ -224,9 +256,9 @@ def collect_diff(
             diff_from = since
             incremental = True
 
-    tracked = git(repo, "diff", "--no-color", "--find-renames", diff_from)
-    extra = _untracked_diff(repo, _untracked(repo))
-    text = "\n".join(part for part in (tracked, extra) if part).strip()
+    full_text = _collect_text(repo, base_sha)
+    text = full_text if not incremental else _collect_text(repo, diff_from)
+    snapshot_hash = snapshot_digest(full_text)
     truncated = False
     if len(text) > max_chars:
         text = text[:max_chars] + "\n\n[sayagaki: diff truncated]\n"
@@ -241,4 +273,5 @@ def collect_diff(
         files=parse_files(text),
         incremental=incremental,
         truncated=truncated,
+        snapshot_hash=snapshot_hash,
     )

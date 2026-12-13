@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import BufferedIOBase
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO
@@ -14,9 +14,8 @@ from urllib.parse import urlparse
 import httpx
 
 from sayagaki import __version__
-from sayagaki.config import Settings, apply_project_env, load_settings
+from sayagaki.config import Settings, apply_project_env, load_settings, project_loaded_key
 from sayagaki.diff import GitError, collect_diff, diff_from_text, find_repo, git
-from sayagaki.gates import has_verify_target
 from sayagaki.llm import HttpChatClient
 from sayagaki.report import render_json
 from sayagaki.review import RoundLimit, run_review
@@ -182,7 +181,10 @@ def handle_rpc(message: dict[str, Any]) -> dict[str, Any] | None:
         return _result(msg_id, {"tools": TOOLS})
     if method == "tools/call":
         params = message.get("params") if isinstance(message.get("params"), dict) else {}
-        return _result(msg_id, _call_tool(params))
+        try:
+            return _result(msg_id, _call_tool(params))
+        except (ValueError, OSError, TypeError):
+            return _result(msg_id, _tool_error("invalid project configuration"))
     if method in {"notifications/initialized", "notifications/cancelled"}:
         return None
     return {
@@ -207,6 +209,17 @@ def review_local(
         return ReviewOutcome(False, 3, "local", {"error": str(exc)})
     _load_project_env(root)
     hosted = _hosted_state()
+    settings = load_settings(root)
+    if gates_only:
+        return _local_repo(
+            root,
+            settings,
+            base=base,
+            verify=verify,
+            gates_only=True,
+            again=again,
+            full=full,
+        )
     if hosted == "incomplete":
         return ReviewOutcome(
             False,
@@ -214,9 +227,8 @@ def review_local(
             "hosted",
             {"error": "hosted review needs SAYAGAKI_URL and SAYAGAKI_API_TOKEN for this project"},
         )
-    settings = load_settings(root)
     if hosted == "ready":
-        return _hosted_local(root, settings, base=base, gates_only=gates_only, again=again)
+        return _hosted_local(root, settings, base=base, gates_only=False, again=again)
     return _local_repo(
         root,
         settings,
@@ -245,8 +257,23 @@ def review_diff(
     except GitError as exc:
         if repo:
             return ReviewOutcome(False, 3, "local", {"error": str(exc)})
-    _load_project_env(root or Path.cwd())
+    settings_root = root or Path.cwd()
+    _load_project_env(settings_root)
     hosted = _hosted_state()
+    settings = load_settings(settings_root)
+    payload = {
+        "diff": diff,
+        "repository": _bound_repository(root),
+        "branch": branch or "HEAD",
+        "base_ref": base_ref or "origin/main",
+        "head_sha": head_sha or "unknown",
+        "gates_only": gates_only,
+        "again": again,
+        "json": True,
+        "advisory": True,
+    }
+    if gates_only:
+        return _local_diff(_advisory_settings(settings), payload)
     if hosted == "incomplete":
         return ReviewOutcome(
             False,
@@ -254,21 +281,9 @@ def review_diff(
             "hosted",
             {"error": "hosted review needs SAYAGAKI_URL and SAYAGAKI_API_TOKEN for this project"},
         )
-    payload = {
-        "diff": diff,
-        "repository": repository or "local",
-        "branch": branch or "HEAD",
-        "base_ref": base_ref or "origin/main",
-        "head_sha": head_sha or "unknown",
-        "gates_only": gates_only,
-        "again": again,
-        "json": True,
-    }
     if hosted == "ready":
         return _post_hosted(payload)
-    settings_root = root or Path.cwd()
-    settings = load_settings(settings_root)
-    return _local_diff(settings, payload)
+    return _local_diff(_advisory_settings(settings), payload)
 
 
 def _call_tool(params: dict[str, Any]) -> dict[str, Any]:
@@ -331,6 +346,7 @@ def _hosted_local(
             "gates_only": gates_only,
             "again": again,
             "json": True,
+            "advisory": True,
         }
     )
 
@@ -345,7 +361,7 @@ def _local_repo(
     again: bool,
     full: bool,
 ) -> ReviewOutcome:
-    run_gate = bool(verify or (has_verify_target(repo) and not gates_only))
+    run_gate = bool(verify)
     previous_head = None
     if not full:
         state = load_state(settings.state_path)
@@ -442,8 +458,11 @@ def _local_diff(settings: Settings, payload: dict[str, Any]) -> ReviewOutcome:
 
 
 def _hosted_url_error(url: str) -> str | None:
-    parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return "hosted review URL must use HTTPS, or HTTP on loopback"
     if parsed.scheme == "https" and host:
         return None
     if parsed.scheme == "http" and host in {"127.0.0.1", "localhost", "::1"}:
@@ -471,6 +490,7 @@ def _post_hosted(payload: dict[str, Any]) -> ReviewOutcome:
                 "Content-Type": "application/json",
             },
             timeout=timeout,
+            trust_env=False,
         )
     except httpx.HTTPError:
         return ReviewOutcome(False, 4, "hosted", {"error": "hosted review request failed"})
@@ -498,14 +518,33 @@ def _hosted_state() -> str:
     url = os.environ.get("SAYAGAKI_URL", "").strip()
     token = os.environ.get("SAYAGAKI_API_TOKEN", "").strip()
     if url and token:
+        if _hosted_pair_mixed():
+            return "incomplete"
         return "ready"
     if url or token:
         return "incomplete"
     return "local"
 
 
+def _hosted_pair_mixed() -> bool:
+    url_from_project = project_loaded_key("SAYAGAKI_URL")
+    token_from_project = project_loaded_key("SAYAGAKI_API_TOKEN")
+    return url_from_project != token_from_project
+
+
 def _load_project_env(repo: Path) -> None:
     apply_project_env(repo)
+
+
+def _advisory_settings(settings: Settings) -> Settings:
+    base = settings.state_dir if settings.state_dir is not None else settings.repo / ".sayagaki"
+    return replace(settings, state_dir=base / "__advisory__" / "local")
+
+
+def _bound_repository(root: Path | None) -> str:
+    if root is not None:
+        return _repository_name(root)
+    return Path.cwd().name or "local"
 
 
 def _repository_name(repo: Path) -> str:

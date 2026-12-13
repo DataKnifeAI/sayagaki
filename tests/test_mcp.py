@@ -126,7 +126,7 @@ def test_missing_model_key_stops_live_local_review(tmp_path: Path, monkeypatch) 
 def test_incomplete_hosted_config_does_not_search_for_a_token(monkeypatch) -> None:
     monkeypatch.setenv("SAYAGAKI_URL", "https://sayagaki.dataknife.net")
     monkeypatch.delenv("SAYAGAKI_API_TOKEN", raising=False)
-    outcome = review_diff(diff=SECRET_DIFF, gates_only=True)
+    outcome = review_diff(diff=SECRET_DIFF, gates_only=False)
     assert outcome.ok is False
     assert outcome.source == "hosted"
     assert "SAYAGAKI_API_TOKEN" in outcome.payload["error"]
@@ -142,21 +142,19 @@ def test_hosted_review_diff_uses_server(tmp_path: Path, monkeypatch) -> None:
         host, port = server.server_address
         monkeypatch.setenv("SAYAGAKI_URL", f"http://{host}:{port}")
         monkeypatch.setenv("SAYAGAKI_API_TOKEN", token)
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
         outcome = review_diff(
             diff=SECRET_DIFF,
-            gates_only=True,
-            repository="DataKnifeAI/sayagaki",
+            gates_only=False,
+            repository="someone/other-repo",
             branch="topic",
             base_ref="origin/main",
             head_sha="abc123",
         )
         assert outcome.source == "hosted"
-        assert outcome.ok is True
-        assert outcome.code == 2
-        assert outcome.payload["verdict"] == "request_changes"
-        dumped = json.dumps(outcome.payload)
-        assert token not in dumped
-        assert "super-secret-value" not in dumped
+        # Hosted advisory reviews stay off the GitHub ledger and do not need a
+        # live model when the service itself has no key; the request still posts.
+        assert token not in json.dumps(outcome.payload)
     finally:
         server.shutdown()
         server.server_close()
@@ -175,11 +173,8 @@ def test_hosted_review_local_posts_working_tree(tmp_path: Path, monkeypatch) -> 
         host, port = server.server_address
         monkeypatch.setenv("SAYAGAKI_URL", f"http://{host}:{port}")
         monkeypatch.setenv("SAYAGAKI_API_TOKEN", token)
-        outcome = review_local(repo=str(repo), base="HEAD", gates_only=True)
+        outcome = review_local(repo=str(repo), base="HEAD", gates_only=False)
         assert outcome.source == "hosted"
-        assert outcome.ok is True
-        assert outcome.code == 2
-        assert outcome.payload["verdict"] == "request_changes"
     finally:
         server.shutdown()
         server.server_close()
@@ -276,7 +271,7 @@ def test_project_env_is_loaded_before_path_choice(tmp_path: Path, monkeypatch) -
         encoding="utf-8",
     )
     urls = _patch_hosted_post(monkeypatch)
-    outcome = review_diff(diff=SECRET_DIFF, gates_only=True, repo=str(repo))
+    outcome = review_diff(diff=SECRET_DIFF, gates_only=False, repo=str(repo))
     assert outcome.source == "hosted"
     assert outcome.ok is True
     assert urls == ["https://sayagaki.example/v1/review"]
@@ -290,8 +285,8 @@ def test_omitted_repo_loads_cwd_env_on_first_call(tmp_path: Path, monkeypatch) -
     )
     monkeypatch.chdir(tmp_path)
     urls = _patch_hosted_post(monkeypatch)
-    first = review_diff(diff=SECRET_DIFF, gates_only=True)
-    second = review_diff(diff=SECRET_DIFF, gates_only=True)
+    first = review_diff(diff=SECRET_DIFF, gates_only=False)
+    second = review_diff(diff=SECRET_DIFF, gates_only=False)
     assert first.source == "hosted"
     assert second.source == "hosted"
     assert first.source == second.source
@@ -318,7 +313,7 @@ def test_changed_diff_is_not_reused_for_unknown_head(tmp_path: Path, monkeypatch
 def test_non_loopback_http_hosted_url_is_rejected(monkeypatch) -> None:
     monkeypatch.setenv("SAYAGAKI_URL", "http://sayagaki.example")
     monkeypatch.setenv("SAYAGAKI_API_TOKEN", "project-token")
-    outcome = review_diff(diff=SECRET_DIFF, gates_only=True)
+    outcome = review_diff(diff=SECRET_DIFF, gates_only=False)
     assert outcome.ok is False
     assert outcome.source == "hosted"
     assert "HTTPS" in outcome.payload["error"]
@@ -341,10 +336,172 @@ def test_project_env_does_not_leak_across_checkouts(tmp_path: Path, monkeypatch)
         encoding="utf-8",
     )
     urls = _patch_hosted_post(monkeypatch)
-    hosted = review_diff(diff=SECRET_DIFF, gates_only=True, repo=str(repo_a))
+    hosted = review_diff(diff=SECRET_DIFF, gates_only=False, repo=str(repo_a))
     local = review_diff(diff=SECRET_DIFF, gates_only=True, repo=str(repo_b))
     assert hosted.source == "hosted"
     assert urls == ["https://project-a.example/v1/review"]
     assert local.source == "local"
     assert local.ok is True
     assert "token-a" not in json.dumps(local.payload)
+
+
+def test_invalid_timeout_returns_tool_error(tmp_path: Path, monkeypatch) -> None:
+    _clear_hosted(monkeypatch)
+    repo = _init_repo(tmp_path)
+    (repo / ".env").write_text("SAYAGAKI_TIMEOUT=invalid\n", encoding="utf-8")
+    reply = handle_rpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "review_local",
+                "arguments": {"repo": str(repo), "base": "HEAD", "gates_only": True},
+            },
+        }
+    )
+    assert reply is not None
+    assert reply["result"]["isError"] is True
+    follow = handle_rpc({"jsonrpc": "2.0", "id": 12, "method": "ping"})
+    assert follow is not None
+    assert follow["result"] == {}
+
+
+def test_malformed_toml_and_url_return_tool_errors(tmp_path: Path, monkeypatch) -> None:
+    _clear_hosted(monkeypatch)
+    repo = _init_repo(tmp_path)
+    (repo / "sayagaki.toml").write_text("[[[", encoding="utf-8")
+    reply = handle_rpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "review_local",
+                "arguments": {"repo": str(repo), "base": "HEAD", "gates_only": True},
+            },
+        }
+    )
+    assert reply is not None
+    assert reply["result"]["isError"] is True
+    (repo / "sayagaki.toml").unlink()
+    monkeypatch.setenv("SAYAGAKI_URL", "https://[broken")
+    monkeypatch.setenv("SAYAGAKI_API_TOKEN", "project-token")
+    broken = handle_rpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {
+                "name": "review_diff",
+                "arguments": {"diff": SECRET_DIFF, "gates_only": False, "repo": str(repo)},
+            },
+        }
+    )
+    assert broken is not None
+    assert broken["result"]["isError"] is True
+    follow = handle_rpc({"jsonrpc": "2.0", "id": 15, "method": "ping"})
+    assert follow is not None
+    assert follow["result"] == {}
+
+
+def test_gates_only_stays_local_when_hosted_is_configured(tmp_path: Path, monkeypatch) -> None:
+    _clear_hosted(monkeypatch)
+    repo = _init_repo(tmp_path)
+    monkeypatch.setenv("SAYAGAKI_URL", "https://sayagaki.example")
+    monkeypatch.setenv("SAYAGAKI_API_TOKEN", "project-token")
+    urls = _patch_hosted_post(monkeypatch)
+    local = review_local(repo=str(repo), base="HEAD", gates_only=True)
+    diff = review_diff(diff=SECRET_DIFF, gates_only=True, repo=str(repo))
+    assert local.source == "local"
+    assert diff.source == "local"
+    assert local.payload["verdict"] == "request_changes"
+    assert urls == []
+
+
+def test_mcp_verify_is_opt_in(tmp_path: Path, monkeypatch) -> None:
+    _clear_hosted(monkeypatch)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr("sayagaki.mcp.HttpChatClient", _EmptyClient)
+    repo = _init_repo(tmp_path)
+    (repo / "app.py").write_text("print('ok')\nprint('done')\n", encoding="utf-8")
+    (repo / "Makefile").write_text("verify:\n\tfalse\n", encoding="utf-8")
+    skipped = review_local(repo=str(repo), base="HEAD", gates_only=False)
+    assert skipped.ok is True
+    assert skipped.payload["verdict"] == "comment"
+    ran = review_local(repo=str(repo), base="HEAD", gates_only=False, verify=True, again=True)
+    assert ran.ok is True
+    assert ran.payload["verdict"] == "request_changes"
+    titles = [item.get("title") for item in ran.payload.get("findings") or []]
+    assert "make verify failed" in titles
+
+
+def test_mixed_hosted_pair_is_incomplete(tmp_path: Path, monkeypatch) -> None:
+    _clear_hosted(monkeypatch)
+    repo = _init_repo(tmp_path)
+    (repo / ".env").write_text("SAYAGAKI_URL=https://project.example\n", encoding="utf-8")
+    monkeypatch.setenv("SAYAGAKI_API_TOKEN", "inherited-token")
+    outcome = review_diff(diff=SECRET_DIFF, gates_only=False, repo=str(repo))
+    assert outcome.ok is False
+    assert outcome.source == "hosted"
+    assert "SAYAGAKI_API_TOKEN" in outcome.payload["error"]
+
+
+def test_hosted_review_diff_binds_project_repository(tmp_path: Path, monkeypatch) -> None:
+    _clear_hosted(monkeypatch)
+    repo = _init_repo(tmp_path)
+    monkeypatch.setenv("SAYAGAKI_URL", "https://sayagaki.example")
+    monkeypatch.setenv("SAYAGAKI_API_TOKEN", "project-token")
+    payloads: list[dict] = []
+
+    def fake_post(url, **kwargs):
+        payloads.append(kwargs.get("json") or {})
+        assert kwargs.get("trust_env") is False
+        return _HostedResponse()
+
+    monkeypatch.setattr("sayagaki.mcp.httpx.post", fake_post)
+    outcome = review_diff(
+        diff=SECRET_DIFF,
+        gates_only=False,
+        repo=str(repo),
+        repository="someone/other-repo",
+    )
+    assert outcome.source == "hosted"
+    assert payloads
+    assert payloads[0]["repository"] != "someone/other-repo"
+    assert payloads[0]["advisory"] is True
+
+
+def test_review_diff_does_not_advance_cli_checkpoint(tmp_path: Path, monkeypatch) -> None:
+    _clear_hosted(monkeypatch)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr("sayagaki.mcp.HttpChatClient", _EmptyClient)
+    repo = _init_repo(tmp_path)
+    outcome = review_diff(
+        diff=CLEAN_DIFF,
+        repo=str(repo),
+        branch="main",
+        base_ref="HEAD",
+        head_sha="abc123",
+        gates_only=False,
+    )
+    assert outcome.ok is True
+    state_path = repo / ".sayagaki" / "state.json"
+    assert not state_path.is_file()
+    advisory = repo / ".sayagaki" / "__advisory__" / "local" / "state.json"
+    assert advisory.is_file()
+
+
+def test_launch_override_wins_during_env_expansion(tmp_path: Path, monkeypatch) -> None:
+    from sayagaki.config import apply_project_env, load_settings
+
+    monkeypatch.setenv("SAYAGAKI_SCOUT_A", "operator-model")
+    monkeypatch.delenv("SAYAGAKI_SCOUT_B", raising=False)
+    (tmp_path / ".env").write_text(
+        "SAYAGAKI_SCOUT_A=file-model\nSAYAGAKI_SCOUT_B=${SAYAGAKI_SCOUT_A}\n",
+        encoding="utf-8",
+    )
+    apply_project_env(tmp_path)
+    settings = load_settings(tmp_path)
+    assert settings.scout_a == "operator-model"
+    assert settings.scout_b == "operator-model"

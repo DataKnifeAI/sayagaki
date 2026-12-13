@@ -6,7 +6,7 @@ import hashlib
 from concurrent.futures import ThreadPoolExecutor
 
 from sayagaki.config import Settings
-from sayagaki.diff import ReviewDiff
+from sayagaki.diff import ReviewDiff, snapshot_digest
 from sayagaki.fingerprint import normalize_title, stamp
 from sayagaki.gates import run_verify, scan_secrets
 from sayagaki.llm import ChatClient
@@ -292,14 +292,13 @@ def run_review(
     previous = prior_review(state, key)
     rounds_done = int(previous.get("rounds") or 0)
     content_hash = hashlib.sha256(diff.text.encode("utf-8")).hexdigest()
+    snapshot_hash = diff.snapshot_hash or snapshot_digest(diff.text)
     if (
         not gates_only
         and not again
-        and diff.head_sha
-        and previous.get("last_head") == diff.head_sha
-        and previous.get("content_hash") == content_hash
         and rounds_done > 0
         and coverage_complete(previous)
+        and _cached_snapshot_matches(previous, diff, snapshot_hash, verify=verify)
     ):
         return _cached_appraisal(previous, diff)
 
@@ -483,6 +482,8 @@ def run_review(
             coverage_complete=covered,
             truncated=diff.truncated,
             content_hash=content_hash,
+            snapshot_hash=snapshot_hash,
+            verified=verify,
         )
         if save_review_record(
             settings.state_path,
@@ -514,6 +515,33 @@ def run_review(
         branch=diff.branch,
         notes=notes,
     )
+
+
+def _cached_snapshot_matches(
+    previous: dict, diff: ReviewDiff, snapshot_hash: str, *, verify: bool
+) -> bool:
+    if not diff.head_sha or previous.get("last_head") != diff.head_sha:
+        return False
+    stored_verified = previous.get("verified")
+    if stored_verified is None:
+        if verify:
+            return False
+    elif bool(stored_verified) != bool(verify):
+        return False
+    stored_snapshot = str(previous.get("snapshot_hash") or "")
+    stored_content = str(previous.get("content_hash") or "")
+    if stored_snapshot:
+        return stored_snapshot == snapshot_hash
+    current_text = hashlib.sha256(diff.text.encode("utf-8")).hexdigest()
+    if stored_content:
+        if diff.truncated:
+            return False
+        return stored_content in {snapshot_hash, current_text}
+    # Upgrade path: old state has no content hash. Reuse only an unchanged head
+    # whose current snapshot is complete enough to identify the reviewed bytes.
+    if diff.truncated:
+        return False
+    return True
 
 
 def _cached_appraisal(previous: dict, diff: ReviewDiff) -> Appraisal:
