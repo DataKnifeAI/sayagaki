@@ -33,7 +33,7 @@ test-python:
     key:
       files:
         - pyproject.toml
-      prefix: py
+      prefix: py312-slim
     paths:
       - .cache/pip
   before_script:
@@ -234,7 +234,7 @@ deploy:
             echo "timeout: $_ns/$_dep never showed image $_want (have: ${_imgs:-<none>})" >&2
             return 1
           fi
-          sleep 2
+          sleep 5
         done
       }
       server="$(kubectl --context "$KUBE_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
@@ -260,6 +260,11 @@ deploy:
         # RWO state volume cannot attach to two pods. Recreate stops the old writer first.
         kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" patch "deployment/$REVIEW_NAME" --type merge \
           -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'
+        _strategy="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "deployment/$REVIEW_NAME" -o jsonpath='{.spec.strategy.type}')"
+        if [ "$_strategy" != "Recreate" ]; then
+          echo "review Deployment strategy is ${_strategy:-<none>}, expected Recreate"
+          exit 1
+        fi
       fi
       REVIEW_REPOSITORY="$HARBOR_REGISTRY/$HARBOR_PROJECT/$REVIEW_IMAGE"
       _get_status=0
@@ -290,7 +295,7 @@ deploy:
         if [ "$(date +%s)" -ge "$_phase_deadline" ]; then
           break
         fi
-        sleep 3
+        sleep 10
       done
       if [ "$phase" != "Ready" ]; then
         echo "Sayagaki did not become Ready"
@@ -302,7 +307,7 @@ deploy:
           echo "Live health check passed"
           exit 0
         fi
-        sleep 2
+        sleep 3
       done
       echo "Live health check failed"
       exit 1

@@ -755,6 +755,34 @@ def test_scout_empty_findings_list_is_valid(tmp_path: Path) -> None:
     assert not any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
 
 
+def test_scout_retry_recovers_one_failed_reply(tmp_path: Path) -> None:
+    class FlakyScoutB:
+        def __init__(self) -> None:
+            self.scout_b_calls = 0
+            self.roles: list[str] = []
+
+        def complete(self, *, role: str, model: str, system: str, user: str):
+            self.roles.append(role)
+            if role == "scout_b":
+                self.scout_b_calls += 1
+                if self.scout_b_calls == 1:
+                    return {}, ModelCall(
+                        role=role, model=model, ok=False, latency_ms=1, error="unparseable reply"
+                    )
+            return {"findings": []}, ModelCall(role=role, model=model, ok=True, latency_ms=1)
+
+    client = FlakyScoutB()
+    settings = _settings(tmp_path)
+    appraisal = run_review(
+        settings, _diff(tmp_path), client, verify=False, gates_only=False, again=False
+    )
+    assert client.scout_b_calls == 2
+    assert appraisal.verdict == "comment"
+    assert not any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
+    review = prior_review(load_state(settings.state_path), "work|main")
+    assert review.get("coverage_complete") is True
+
+
 def test_scout_reply_without_findings_list_is_incomplete(tmp_path: Path) -> None:
     client = FakeClient(
         {"scout_a": {"findings": [{"nope": True}]}, "scout_b": {"findings": []}}
