@@ -17,6 +17,33 @@ def review_event(payload: dict) -> str | None:
     return None
 
 
+def publish_github_review(
+    payload: dict, *, approve: bool = True, pr_head_sha: str = ""
+) -> tuple[str, dict, str]:
+    """Build the GitHub API body for an appraisal.
+
+    Returns ``(label, body, kind)`` where ``kind`` is ``review`` or ``comment``.
+    """
+    body = review_body(payload)
+    event = review_event(payload) or ""
+    if event == "APPROVE" and not approve:
+        event = ""
+    head_sha = str(payload.get("head_sha") or "").strip()
+    expected = pr_head_sha.strip()
+    if expected and head_sha and head_sha != "unknown" and expected != head_sha:
+        stale = (
+            f"{body}\n\n_Review skipped: appraisal is for `{head_sha[:12]}` "
+            f"but the pull request head is `{expected[:12]}`._"
+        )
+        return "stale_head", {"body": stale}, "comment"
+    if event in {"APPROVE", "REQUEST_CHANGES"}:
+        posted: dict = {"body": body, "event": event}
+        if head_sha and head_sha != "unknown":
+            posted["commit_id"] = head_sha
+        return event, posted, "review"
+    return event or "comment", {"body": body}, "comment"
+
+
 def review_body(payload: dict) -> str:
     lines = [
         "## Sayagaki appraisal",

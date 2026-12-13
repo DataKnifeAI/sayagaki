@@ -13,6 +13,7 @@ from sayagaki.models import BLOCKING, Appraisal, Finding, ModelCall
 from sayagaki.prompts import ADJUDICATOR_SYSTEM, SCOUT_SYSTEM, adjudicator_user, scout_user
 from sayagaki.spend import SpendLimit, record_review, spend_blocked
 from sayagaki.store import (
+    carry_forward_open,
     coverage_complete,
     load_state,
     prior_review,
@@ -244,66 +245,78 @@ def run_review(
                 payload_a, call_a = future_a.result()
                 payload_b, call_b = future_b.result()
             calls.extend([call_a, call_b])
-            if not call_a.ok and not call_b.ok:
-                raise RuntimeError(call_a.error or call_b.error or "both scouts failed")
-            scout_a = _findings_from_payload(payload_a, "scout_a") if call_a.ok else []
-            scout_b = _findings_from_payload(payload_b, "scout_b") if call_b.ok else []
-            if not call_a.ok:
-                notes.append(f"Scout A failed: {call_a.error}")
-            if not call_b.ok:
-                notes.append(f"Scout B failed: {call_b.error}")
             incomplete = not call_a.ok or not call_b.ok
-            covered = not incomplete
-            if incomplete:
-                notes.append("Incomplete scout coverage is not a clean appraisal.")
-            confirmed, disputed = merge_scouts(scout_a, scout_b)
-            needs_judge = [item for item in disputed if item.severity in BLOCKING] or [
-                item for item in confirmed if item.severity in BLOCKING
-            ]
-            judged: list[Finding] = []
-            if disputed or needs_judge:
-                judge_payload, judge_call = client.complete(
-                    role="adjudicator",
-                    model=settings.adjudicator,
-                    system=ADJUDICATOR_SYSTEM,
-                    user=adjudicator_user(
-                        diff.text,
-                        [
-                            item.to_dict()
-                            for item in disputed + confirmed
-                            if item.severity in BLOCKING or item in disputed
-                        ],
-                    ),
+            adjudication_ok = True
+            if not call_a.ok and not call_b.ok:
+                notes.append(
+                    f"Both scouts failed: {call_a.error or call_b.error or 'no reply'}"
                 )
-                calls.append(judge_call)
-                if judge_call.ok:
-                    judged = apply_adjudication(disputed, judge_payload)
-                    # A confirmed major finding stays unless the adjudicator explicitly drops it.
-                    dropped = {
-                        str(item.get("fingerprint"))
-                        for item in (judge_payload.get("findings") or [])
-                        if isinstance(item, dict) and item.get("keep") is False
-                    }
-                    confirmed = [item for item in confirmed if item.fingerprint not in dropped]
-                else:
-                    notes.append(f"Adjudicator failed: {judge_call.error}")
-                    notes.append(
-                        "Adjudication was unavailable, so disputed blocking findings were kept."
+                notes.append("Incomplete scout coverage is not a clean appraisal.")
+                scout_a: list[Finding] = []
+                scout_b: list[Finding] = []
+                disputed: list[Finding] = []
+            else:
+                if not call_a.ok:
+                    notes.append(f"Scout A failed: {call_a.error}")
+                if not call_b.ok:
+                    notes.append(f"Scout B failed: {call_b.error}")
+                if incomplete:
+                    notes.append("Incomplete scout coverage is not a clean appraisal.")
+                scout_a = _findings_from_payload(payload_a, "scout_a") if call_a.ok else []
+                scout_b = _findings_from_payload(payload_b, "scout_b") if call_b.ok else []
+                confirmed, disputed = merge_scouts(scout_a, scout_b)
+                needs_judge = [item for item in disputed if item.severity in BLOCKING] or [
+                    item for item in confirmed if item.severity in BLOCKING
+                ]
+                judged: list[Finding] = []
+                if disputed or needs_judge:
+                    judge_payload, judge_call = client.complete(
+                        role="adjudicator",
+                        model=settings.adjudicator,
+                        system=ADJUDICATOR_SYSTEM,
+                        user=adjudicator_user(
+                            diff.text,
+                            [
+                                item.to_dict()
+                                for item in disputed + confirmed
+                                if item.severity in BLOCKING or item in disputed
+                            ],
+                        ),
                     )
-                    judged.extend(disputed)
-            findings.extend(confirmed)
-            findings.extend(judged)
-            # Non-blocking disputed findings that the adjudicator never saw stay notes.
-            seen = {item.fingerprint for item in findings}
-            for item in disputed:
-                if item.fingerprint not in seen and item.severity not in BLOCKING:
-                    item.blocking = False
-                    findings.append(item)
+                    calls.append(judge_call)
+                    if judge_call.ok:
+                        judged = apply_adjudication(disputed, judge_payload)
+                        # Confirmed majors stay unless the adjudicator drops them.
+                        dropped = {
+                            str(item.get("fingerprint"))
+                            for item in (judge_payload.get("findings") or [])
+                            if isinstance(item, dict) and item.get("keep") is False
+                        }
+                        confirmed = [
+                            item for item in confirmed if item.fingerprint not in dropped
+                        ]
+                    else:
+                        adjudication_ok = False
+                        notes.append(f"Adjudicator failed: {judge_call.error}")
+                        notes.append(
+                            "Adjudication was unavailable, so disputed blocking findings were kept."
+                        )
+                        judged.extend(disputed)
+                findings.extend(confirmed)
+                findings.extend(judged)
+                # Non-blocking disputed findings that the adjudicator never saw stay notes.
+                seen = {item.fingerprint for item in findings}
+                for item in disputed:
+                    if item.fingerprint not in seen and item.severity not in BLOCKING:
+                        item.blocking = False
+                        findings.append(item)
             if incomplete:
                 findings.append(_incomplete_coverage(call_a, call_b))
+            covered = (not incomplete) and adjudication_ok
 
     closed = set(previous.get("closed") or [])
     findings = stamp(findings)
+    findings = carry_forward_open(previous, findings, coverage_complete_now=covered)
     findings = _drop_closed(findings, closed, diff.paths)
     blocking = [item for item in findings if item.blocking]
     verdict = "request_changes" if blocking else "comment"

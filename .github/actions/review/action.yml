@@ -114,6 +114,7 @@ runs:
         GH_TOKEN: ${{ github.token }}
         APPROVE: ${{ inputs.approve }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         REVIEW_JSON: ${{ runner.temp }}/sayagaki-review.json
       run: |
         if [ ! -s "$REVIEW_JSON" ]; then
@@ -126,14 +127,15 @@ runs:
         import urllib.error
         import urllib.request
         from pathlib import Path
-        from sayagaki.approval import review_body, review_event
+        from sayagaki.approval import publish_github_review
 
         data = json.loads(Path(os.environ["REVIEW_JSON"]).read_text(encoding="utf-8"))
-        body = review_body(data)
-        event = review_event(data) or ""
-        if event == "APPROVE" and os.environ.get("APPROVE", "true").lower() != "true":
-            event = ""
-        print(event or "comment")
+        label, payload, kind = publish_github_review(
+            data,
+            approve=os.environ.get("APPROVE", "true").lower() == "true",
+            pr_head_sha=os.environ.get("PR_HEAD_SHA", ""),
+        )
+        print(label)
         repo = os.environ["GITHUB_REPOSITORY"]
         number = os.environ["PR_NUMBER"]
         headers = {
@@ -142,12 +144,10 @@ runs:
             "Content-Type": "application/json",
             "X-GitHub-Api-Version": "2022-11-28",
         }
-        if event in {"APPROVE", "REQUEST_CHANGES"}:
+        if kind == "review":
             url = f"https://api.github.com/repos/{repo}/pulls/{number}/reviews"
-            payload = {"body": body, "event": event}
         else:
             url = f"https://api.github.com/repos/{repo}/issues/{number}/comments"
-            payload = {"body": body}
         req = urllib.request.Request(
             url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
         )

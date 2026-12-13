@@ -5,7 +5,7 @@ from sayagaki.diff import ReviewDiff
 from sayagaki.fingerprint import stamp
 from sayagaki.models import Finding, ModelCall
 from sayagaki.review import RoundLimit, merge_scouts, run_review
-from sayagaki.store import coverage_checkpoint, load_state, save_state
+from sayagaki.store import coverage_checkpoint, load_state, prior_review, save_state
 
 
 class FakeClient:
@@ -215,6 +215,8 @@ def test_old_clean_cache_without_coverage_is_not_current(tmp_path: Path) -> None
     assert sorted(client.roles) == ["scout_a", "scout_b"]
     assert appraisal.verdict == "comment"
     assert "Same head" not in " ".join(appraisal.notes)
+    review = prior_review(load_state(settings.state_path), "work|main")
+    assert review.get("rounds") == 1
 
 
 def test_again_still_requests_a_new_appraisal(tmp_path: Path) -> None:
@@ -225,6 +227,106 @@ def test_again_still_requests_a_new_appraisal(tmp_path: Path) -> None:
     run_review(settings, diff, client, verify=False, gates_only=False, again=True)
     assert client.roles.count("scout_a") == 2
     assert client.roles.count("scout_b") == 2
+
+
+def test_incomplete_review_carries_forward_open_findings(tmp_path: Path) -> None:
+    open_bug = {
+        "path": "cart.py",
+        "line": 4,
+        "severity": "major",
+        "category": "correctness",
+        "title": "Total ignores tax",
+        "detail": "checkout total omits tax",
+        "evidence": "return subtotal",
+        "fingerprint": "fp-open-bug",
+        "blocking": True,
+    }
+    settings = _settings(tmp_path)
+    state = load_state(settings.state_path)
+    state["reviews"] = {
+        "work|main": {
+            "rounds": 1,
+            "last_head": "bbb",
+            "closed": [],
+            "findings": [open_bug],
+            "coverage_complete": True,
+        }
+    }
+    save_state(settings.state_path, state)
+
+    class ScoutBFail:
+        def complete(self, *, role: str, model: str, system: str, user: str):
+            if role == "scout_b":
+                return {}, ModelCall(role=role, model=model, ok=False, latency_ms=1, error="down")
+            return {"findings": []}, ModelCall(role=role, model=model, ok=True, latency_ms=1)
+
+    diff = _diff(tmp_path)
+    diff.head_sha = "ccc"
+    appraisal = run_review(
+        settings,
+        diff,
+        ScoutBFail(),
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert any(item.fingerprint == "fp-open-bug" for item in appraisal.findings)
+    assert any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
+
+
+def test_failed_adjudicator_same_head_is_not_cached(tmp_path: Path) -> None:
+    bug = {
+        "path": "cart.py",
+        "line": 8,
+        "severity": "major",
+        "category": "correctness",
+        "title": "Empty cart divides by zero",
+        "detail": "average divides by item count",
+        "evidence": "total / len(items)",
+    }
+
+    class JudgeFail:
+        def __init__(self) -> None:
+            self.roles: list[str] = []
+
+        def complete(self, *, role: str, model: str, system: str, user: str):
+            self.roles.append(role)
+            if role == "adjudicator":
+                return {}, ModelCall(
+                    role=role, model=model, ok=False, latency_ms=5, error="unparseable reply"
+                )
+            if role == "scout_a":
+                return {"findings": [bug]}, ModelCall(role=role, model=model, ok=True, latency_ms=5)
+            return {"findings": []}, ModelCall(role=role, model=model, ok=True, latency_ms=5)
+
+    settings = _settings(tmp_path)
+    diff = _diff(tmp_path)
+    first = JudgeFail()
+    run_review(settings, diff, first, verify=False, gates_only=False, again=False)
+    review = prior_review(load_state(settings.state_path), "work|main")
+    assert review.get("coverage_complete") is False
+
+    second = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    third = run_review(settings, diff, second, verify=False, gates_only=False, again=False)
+    assert sorted(second.roles) == ["scout_a", "scout_b"]
+    assert "Same head" not in " ".join(third.notes)
+
+
+def test_dual_scout_failure_requests_changes(tmp_path: Path) -> None:
+    class BothFail:
+        def complete(self, *, role: str, model: str, system: str, user: str):
+            return {}, ModelCall(role=role, model=model, ok=False, latency_ms=1, error="down")
+
+    appraisal = run_review(
+        _settings(tmp_path),
+        _diff(tmp_path),
+        BothFail(),
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert appraisal.verdict == "request_changes"
+    assert any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
 
 
 def test_unavailable_adjudicator_keeps_disputed_blockers(tmp_path: Path) -> None:

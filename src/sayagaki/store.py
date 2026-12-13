@@ -49,6 +49,63 @@ def coverage_checkpoint(previous: dict[str, Any]) -> str | None:
     return head or None
 
 
+def finding_from_dict(item: dict[str, Any]) -> Finding | None:
+    fingerprint = str(item.get("fingerprint") or "").strip()
+    if not fingerprint:
+        return None
+    try:
+        line = int(item.get("line") or 1)
+    except (TypeError, ValueError):
+        line = 1
+    return Finding(
+        path=str(item.get("path") or ""),
+        line=max(line, 1),
+        severity=str(item.get("severity") or "minor"),
+        category=str(item.get("category") or "correctness"),
+        title=str(item.get("title") or ""),
+        detail=str(item.get("detail") or ""),
+        evidence=str(item.get("evidence") or ""),
+        source=str(item.get("source") or "model"),
+        blocking=bool(item.get("blocking")),
+        fingerprint=fingerprint,
+        confirmed=bool(item.get("confirmed")),
+    )
+
+
+def carry_forward_open(
+    previous: dict[str, Any], findings: list[Finding], *, coverage_complete_now: bool
+) -> list[Finding]:
+    if coverage_complete_now:
+        return findings
+    closed = set(previous.get("closed") or [])
+    open_before = {
+        str(item.get("fingerprint")): item
+        for item in previous.get("findings") or []
+        if isinstance(item, dict) and item.get("fingerprint")
+    }
+    current = {item.fingerprint for item in findings}
+    merged = list(findings)
+    for fingerprint, item in open_before.items():
+        if fingerprint in current or fingerprint in closed:
+            continue
+        carried = finding_from_dict(item)
+        if carried is not None:
+            merged.append(carried)
+    return merged
+
+
+def _rounds_after(previous: dict[str, Any], *, head_sha: str, coverage_complete_now: bool) -> int:
+    prev_rounds = int(previous.get("rounds") or 0)
+    if prev_rounds <= 0:
+        return 1
+    same_head = str(previous.get("last_head") or "") == head_sha
+    if not same_head:
+        return prev_rounds + 1
+    if not coverage_complete(previous):
+        return prev_rounds if coverage_complete_now else prev_rounds + 1
+    return prev_rounds + 1
+
+
 def remember(
     state: dict[str, Any],
     key: str,
@@ -67,16 +124,22 @@ def remember(
         if isinstance(item, dict) and item.get("fingerprint")
     }
     still_open = {item.fingerprint for item in findings}
-    for fingerprint, item in open_before.items():
-        path = str(item.get("path") or "")
-        if fingerprint not in still_open and path in changed_paths:
-            closed.add(fingerprint)
+    if coverage_complete:
+        for fingerprint, item in open_before.items():
+            path = str(item.get("path") or "")
+            if fingerprint not in still_open and path in changed_paths:
+                closed.add(fingerprint)
+    stored = findings
+    if not coverage_complete:
+        stored = carry_forward_open(previous, findings, coverage_complete_now=False)
     state.setdefault("reviews", {})[key] = {
-        "rounds": int(previous.get("rounds") or 0) + 1,
+        "rounds": _rounds_after(
+            previous, head_sha=head_sha, coverage_complete_now=coverage_complete
+        ),
         "last_head": head_sha,
         "closed": sorted(closed),
-        "findings": [item.to_dict() for item in findings],
-        "verdict": "request_changes" if any(item.blocking for item in findings) else "comment",
+        "findings": [item.to_dict() for item in stored],
+        "verdict": "request_changes" if any(item.blocking for item in stored) else "comment",
         "summary": summary,
         "coverage_complete": bool(coverage_complete),
     }
