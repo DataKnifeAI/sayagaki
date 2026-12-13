@@ -55,8 +55,6 @@ def _adjudication_decision_ok(item: object) -> bool:
 
 
 def _adjudication_schema_ok(payload: dict, disputed: list[Finding]) -> bool:
-    if not disputed:
-        return True
     if not isinstance(payload, dict):
         return False
     items = payload.get("findings")
@@ -64,6 +62,8 @@ def _adjudication_schema_ok(payload: dict, disputed: list[Finding]) -> bool:
         return False
     if not all(_adjudication_decision_ok(item) for item in items):
         return False
+    if not disputed:
+        return True
     decided = {
         str(item.get("fingerprint") or "").strip()
         for item in items

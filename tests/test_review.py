@@ -1,4 +1,3 @@
-import hashlib
 import subprocess
 from pathlib import Path
 
@@ -1001,6 +1000,114 @@ def test_padded_keep_false_drops_confirmed_major(tmp_path: Path) -> None:
     )
     assert not any(item.fingerprint == confirmed.fingerprint for item in appraisal.findings)
     assert appraisal.verdict == "comment"
+
+
+@pytest.mark.parametrize("keep", [0, 1])
+def test_numeric_keep_on_confirmed_major_is_incomplete_adjudication(
+    tmp_path: Path, keep: int
+) -> None:
+    bug = {
+        "path": "cart.py",
+        "line": 12,
+        "severity": "major",
+        "category": "correctness",
+        "title": "Total ignores tax",
+        "detail": "checkout total omits tax",
+        "evidence": "return subtotal",
+    }
+    confirmed = stamp(
+        [
+            Finding(
+                path="cart.py",
+                line=12,
+                severity="major",
+                category="correctness",
+                title="Total ignores tax",
+                detail="",
+            )
+        ]
+    )[0]
+    client = FakeClient(
+        {
+            "scout_a": {"findings": [bug]},
+            "scout_b": {"findings": [bug]},
+            "adjudicator": {
+                "findings": [
+                    {
+                        "fingerprint": confirmed.fingerprint,
+                        "keep": keep,
+                        "severity": "major",
+                        "detail": "division is unguarded",
+                    }
+                ]
+            },
+        }
+    )
+    appraisal = run_review(
+        _settings(tmp_path),
+        _diff(tmp_path),
+        client,
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert appraisal.verdict == "request_changes"
+    assert any(
+        item.fingerprint == confirmed.fingerprint and item.blocking for item in appraisal.findings
+    )
+    assert any(
+        item.title == "Incomplete adjudication" and item.blocking for item in appraisal.findings
+    )
+    review = prior_review(load_state(_settings(tmp_path).state_path), "work|main")
+    assert review.get("coverage_complete") is False
+    assert review_event(appraisal.to_dict()) != "APPROVE"
+
+
+def test_missing_adjudicator_findings_on_confirmed_major_is_incomplete(
+    tmp_path: Path,
+) -> None:
+    bug = {
+        "path": "cart.py",
+        "line": 12,
+        "severity": "major",
+        "category": "correctness",
+        "title": "Total ignores tax",
+        "detail": "checkout total omits tax",
+        "evidence": "return subtotal",
+    }
+    confirmed = stamp(
+        [
+            Finding(
+                path="cart.py",
+                line=12,
+                severity="major",
+                category="correctness",
+                title="Total ignores tax",
+                detail="",
+            )
+        ]
+    )[0]
+
+    class MissingFindings:
+        def complete(self, *, role: str, model: str, system: str, user: str):
+            if role == "adjudicator":
+                return {}, ModelCall(role=role, model=model, ok=True, latency_ms=5)
+            return {"findings": [bug]}, ModelCall(role=role, model=model, ok=True, latency_ms=5)
+
+    appraisal = run_review(
+        _settings(tmp_path),
+        _diff(tmp_path),
+        MissingFindings(),
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert appraisal.verdict == "request_changes"
+    assert any(item.fingerprint == confirmed.fingerprint for item in appraisal.findings)
+    gate = next(item for item in appraisal.findings if item.title == "Incomplete adjudication")
+    assert gate.blocking
+    review = prior_review(load_state(_settings(tmp_path).state_path), "work|main")
+    assert review.get("coverage_complete") is False
 
 
 def test_invalid_adjudicator_on_disputed_minor_does_not_approve(tmp_path: Path) -> None:
