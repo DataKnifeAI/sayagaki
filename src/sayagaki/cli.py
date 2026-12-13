@@ -13,7 +13,7 @@ from sayagaki.llm import HttpChatClient
 from sayagaki.report import render_json, render_markdown
 from sayagaki.review import RoundLimit, run_review
 from sayagaki.spend import SpendLimit
-from sayagaki.store import load_state
+from sayagaki.store import coverage_checkpoint, load_state
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -74,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
         preview = collect_diff(repo, base=args.base, max_chars=settings.max_diff_chars)
         key = f"{preview.branch}|{preview.base_ref}"
         previous = (state.get("reviews") or {}).get(key) or {}
-        previous_head = previous.get("last_head")
+        previous_head = coverage_checkpoint(previous if isinstance(previous, dict) else {})
     try:
         diff = collect_diff(
             repo,

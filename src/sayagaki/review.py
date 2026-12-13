@@ -12,7 +12,14 @@ from sayagaki.llm import ChatClient
 from sayagaki.models import BLOCKING, Appraisal, Finding, ModelCall
 from sayagaki.prompts import ADJUDICATOR_SYSTEM, SCOUT_SYSTEM, adjudicator_user, scout_user
 from sayagaki.spend import SpendLimit, record_review, spend_blocked
-from sayagaki.store import load_state, prior_review, remember, review_key, save_state
+from sayagaki.store import (
+    coverage_complete,
+    load_state,
+    prior_review,
+    remember,
+    review_key,
+    save_state,
+)
 
 
 class RoundLimit(RuntimeError):
@@ -175,6 +182,7 @@ def run_review(
         and diff.head_sha
         and previous.get("last_head") == diff.head_sha
         and rounds_done > 0
+        and coverage_complete(previous)
     ):
         return _cached_appraisal(previous, diff)
 
@@ -194,11 +202,13 @@ def run_review(
                 gates_only = True
 
     calls: list[ModelCall] = []
+    covered = False
     if not gates_only:
         if client is None:
             raise RuntimeError("No model client is configured.")
         if not diff.text.strip():
             notes.append("The diff is empty.")
+            covered = True
         else:
             repository = settings.repo.name
             blocked = spend_blocked(
@@ -243,6 +253,7 @@ def run_review(
             if not call_b.ok:
                 notes.append(f"Scout B failed: {call_b.error}")
             incomplete = not call_a.ok or not call_b.ok
+            covered = not incomplete
             if incomplete:
                 notes.append("Incomplete scout coverage is not a clean appraisal.")
             confirmed, disputed = merge_scouts(scout_a, scout_b)
@@ -276,11 +287,10 @@ def run_review(
                     confirmed = [item for item in confirmed if item.fingerprint not in dropped]
                 else:
                     notes.append(f"Adjudicator failed: {judge_call.error}")
-                    notes.append("Disputed findings were kept as notes.")
-                    for item in disputed:
-                        item.severity = "minor" if item.severity in BLOCKING else item.severity
-                        item.blocking = False
-                        judged.append(item)
+                    notes.append(
+                        "Adjudication was unavailable, so disputed blocking findings were kept."
+                    )
+                    judged.extend(disputed)
             findings.extend(confirmed)
             findings.extend(judged)
             # Non-blocking disputed findings that the adjudicator never saw stay notes.
@@ -314,6 +324,7 @@ def run_review(
             findings=findings,
             changed_paths=diff.paths,
             summary=summary,
+            coverage_complete=covered,
         )
         save_state(settings.state_path, state)
         round_no = int(prior_review(state, key).get("rounds") or 1)

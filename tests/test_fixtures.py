@@ -127,7 +127,8 @@ def test_contract_defect_requests_changes(tmp_path: Path) -> None:
     )
     assert appraisal.verdict == "request_changes"
     assert appraisal.findings[0].category == "contract"
-    assert client.roles[:2] == ["scout_a", "scout_b"]
+    assert sorted(client.roles[:2]) == ["scout_a", "scout_b"]
+    assert len(client.roles[:2]) == 2
 
 
 def test_clean_diff_is_a_comment(tmp_path: Path) -> None:

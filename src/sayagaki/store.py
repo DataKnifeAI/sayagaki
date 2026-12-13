@@ -37,6 +37,18 @@ def prior_review(state: dict[str, Any], key: str) -> dict[str, Any]:
     return item if isinstance(item, dict) else {}
 
 
+def coverage_complete(previous: dict[str, Any]) -> bool:
+    return previous.get("coverage_complete") is True
+
+
+def coverage_checkpoint(previous: dict[str, Any]) -> str | None:
+    """Return the last fully covered head. Incomplete coverage forces a full retry."""
+    if not coverage_complete(previous):
+        return None
+    head = str(previous.get("last_head") or "").strip()
+    return head or None
+
+
 def remember(
     state: dict[str, Any],
     key: str,
@@ -45,6 +57,7 @@ def remember(
     findings: list[Finding],
     changed_paths: set[str],
     summary: str = "",
+    coverage_complete: bool = False,
 ) -> dict[str, Any]:
     previous = prior_review(state, key)
     closed = set(previous.get("closed") or [])
@@ -65,5 +78,6 @@ def remember(
         "findings": [item.to_dict() for item in findings],
         "verdict": "request_changes" if any(item.blocking for item in findings) else "comment",
         "summary": summary,
+        "coverage_complete": bool(coverage_complete),
     }
     return state

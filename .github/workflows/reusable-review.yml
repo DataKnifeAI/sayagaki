@@ -73,15 +73,19 @@ jobs:
           fi
 
       - name: Review the pull request diff
+        id: review
         env:
           SAYAGAKI_URL: ${{ inputs.url || vars.SAYAGAKI_URL }}
           SAYAGAKI_API_TOKEN: ${{ secrets.SAYAGAKI_API_TOKEN }}
           BASE_REF: ${{ github.base_ref || 'main' }}
           AGAIN: ${{ inputs.again }}
+          REVIEW_JSON: ${{ runner.temp }}/sayagaki-review.json
+          REVIEW_DIFF: ${{ runner.temp }}/sayagaki.diff
         run: |
           set -euo pipefail
+          rm -f "$REVIEW_JSON"
           git fetch origin "$BASE_REF"
-          git diff --no-color "origin/${BASE_REF}...HEAD" > /tmp/sayagaki.diff
+          git diff --no-color "origin/${BASE_REF}...HEAD" > "$REVIEW_DIFF"
           python3 - <<'PY'
           import json, os, urllib.error, urllib.request
           from pathlib import Path
@@ -91,7 +95,7 @@ jobs:
               "branch": os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME") or "HEAD",
               "base_ref": f"origin/{os.environ['BASE_REF']}",
               "head_sha": os.environ.get("GITHUB_SHA", "unknown"),
-              "diff": Path("/tmp/sayagaki.diff").read_text(encoding="utf-8"),
+              "diff": Path(os.environ["REVIEW_DIFF"]).read_text(encoding="utf-8"),
               "again": os.environ.get("AGAIN", "false").lower() == "true",
               "json": True,
           }
@@ -104,15 +108,16 @@ jobs:
               },
               method="POST",
           )
+          review_path = Path(os.environ["REVIEW_JSON"])
           try:
               with urllib.request.urlopen(req, timeout=180) as resp:
                   body = resp.read().decode("utf-8")
           except urllib.error.HTTPError as exc:
               body = exc.read().decode("utf-8", errors="replace")
-              Path("/tmp/sayagaki-review.json").write_text(body, encoding="utf-8")
+              review_path.write_text(body, encoding="utf-8")
               print(body)
               raise SystemExit(1)
-          Path("/tmp/sayagaki-review.json").write_text(body, encoding="utf-8")
+          review_path.write_text(body, encoding="utf-8")
           data = json.loads(body)
           print(data.get("summary") or body)
           for item in data.get("findings") or []:
@@ -122,13 +127,18 @@ jobs:
           PY
 
       - name: Submit the pull request review
-        if: github.event_name == 'pull_request' && always()
+        if: >-
+          github.event_name == 'pull_request' &&
+          always() &&
+          steps.review.outcome != 'skipped' &&
+          steps.review.outcome != 'cancelled'
         env:
           GH_TOKEN: ${{ github.token }}
           APPROVE: ${{ inputs.approve }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          REVIEW_JSON: ${{ runner.temp }}/sayagaki-review.json
         run: |
-          if [ ! -s /tmp/sayagaki-review.json ]; then
+          if [ ! -s "$REVIEW_JSON" ]; then
             echo "No appraisal payload to submit."
             exit 0
           fi
@@ -140,7 +150,7 @@ jobs:
           from pathlib import Path
           from sayagaki.approval import review_body, review_event
 
-          data = json.loads(Path("/tmp/sayagaki-review.json").read_text(encoding="utf-8"))
+          data = json.loads(Path(os.environ["REVIEW_JSON"]).read_text(encoding="utf-8"))
           body = review_body(data)
           event = review_event(data) or ""
           if event == "APPROVE" and os.environ.get("APPROVE", "true").lower() != "true":
