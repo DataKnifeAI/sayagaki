@@ -131,6 +131,16 @@ def _repo_slug(repository: str) -> str | None:
     return slug
 
 
+def _reviewed_chars(value: object) -> tuple[int, str | None]:
+    if value is None or value == "":
+        return 0, None
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0, "reviewed_chars must be a non-negative integer"
+    if value < 0:
+        return 0, "reviewed_chars must be a non-negative integer"
+    return value, None
+
+
 def _authorized(header: str, token: str) -> bool:
     prefix = "Bearer "
     if not header.startswith(prefix):
@@ -168,7 +178,10 @@ def review_request(
     repo_state.mkdir(parents=True, exist_ok=True)
     scoped = replace(settings, repo=repo_state, state_dir=repo_state, spend_dir=state_root)
     client_truncated = bool(payload.get("client_truncated"))
-    reviewed_chars = max(0, int(payload.get("reviewed_chars") or 0))
+    reviewed_chars, reviewed_error = _reviewed_chars(payload.get("reviewed_chars"))
+    if reviewed_error:
+        body = json.dumps({"error": reviewed_error}) + "\n"
+        return 400, body, "application/json"
     diff = diff_from_text(
         diff_text,
         repo=repo_state,

@@ -453,6 +453,33 @@ def test_mcp_verify_is_opt_in(tmp_path: Path, monkeypatch) -> None:
     assert "make verify failed" in titles
 
 
+def test_selected_openrouter_key_is_checked_against_project_endpoint(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _clear_hosted(monkeypatch)
+    repo = _init_repo(tmp_path)
+    (repo / ".env").write_text(
+        "OPENAI_API_KEY=dummy\nOPENAI_BASE_URL=https://project.example/v1\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OPENROUTER_API_KEY", "inherited-key")
+    outcome = review_diff(diff=SECRET_DIFF, gates_only=False, repo=str(repo))
+    assert outcome.ok is False
+    assert outcome.source == "local"
+    assert "OPENAI_BASE_URL" in outcome.payload["error"]
+
+
+def test_project_key_with_default_endpoint_is_allowed(tmp_path: Path, monkeypatch) -> None:
+    _clear_hosted(monkeypatch)
+    repo = _init_repo(tmp_path)
+    (repo / ".env").write_text("OPENROUTER_API_KEY=project-key\n", encoding="utf-8")
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.setattr("sayagaki.mcp.HttpChatClient", _EmptyClient)
+    outcome = review_diff(diff=CLEAN_DIFF, gates_only=False, repo=str(repo))
+    assert outcome.ok is True
+    assert outcome.source == "local"
+
+
 def test_mixed_model_pair_is_rejected(tmp_path: Path, monkeypatch) -> None:
     _clear_hosted(monkeypatch)
     repo = _init_repo(tmp_path)

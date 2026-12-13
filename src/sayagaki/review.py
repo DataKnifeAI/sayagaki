@@ -12,7 +12,7 @@ from sayagaki.gates import run_verify, scan_secrets
 from sayagaki.llm import ChatClient
 from sayagaki.models import BLOCKING, Appraisal, Finding, ModelCall
 from sayagaki.prompts import ADJUDICATOR_SYSTEM, SCOUT_SYSTEM, adjudicator_user, scout_user
-from sayagaki.spend import SpendLimit, record_review, spend_blocked
+from sayagaki.spend import SpendLimit, admit_review
 from sayagaki.store import (
     carry_forward_open,
     coverage_complete,
@@ -328,19 +328,15 @@ def run_review(
             covered = True
         else:
             repository = settings.repo.name
-            blocked = spend_blocked(
+            blocked = admit_review(
                 settings.spend_path,
                 repository=repository,
+                head_sha=diff.head_sha,
                 hour_limit=settings.max_reviews_per_hour,
                 day_limit=settings.max_reviews_per_repo_per_day,
             )
             if blocked:
                 raise SpendLimit(blocked)
-            record_review(
-                settings.spend_path,
-                repository=repository,
-                head_sha=diff.head_sha,
-            )
             open_findings = previous.get("findings") or []
             user = scout_user(diff.text, incremental=diff.incremental, open_findings=open_findings)
             with ThreadPoolExecutor(max_workers=2) as pool:
@@ -529,8 +525,9 @@ def _cached_snapshot_matches(
     if previous.get("truncated"):
         if not diff.truncated:
             return False
-        reviewed_chars = int(previous.get("reviewed_chars") or 0)
-        if reviewed_chars and len(diff.text) > reviewed_chars:
+        stored_content = str(previous.get("content_hash") or "")
+        current_text = hashlib.sha256(diff.text.encode("utf-8")).hexdigest()
+        if not stored_content or stored_content != current_text:
             return False
     stored_snapshot = str(previous.get("snapshot_hash") or "")
     stored_content = str(previous.get("content_hash") or "")

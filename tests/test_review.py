@@ -318,6 +318,23 @@ def test_legacy_state_without_hash_reuses_unchanged_head(tmp_path: Path) -> None
     assert client.roles == ["scout_a", "scout_b", "scout_a", "scout_b"]
 
 
+def test_truncated_prefix_does_not_reuse_same_snapshot_different_text(tmp_path: Path) -> None:
+    client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
+    settings = _settings(tmp_path)
+    first = _diff(tmp_path)
+    first.text = "A" * 20
+    first.truncated = True
+    first.snapshot_hash = "full-same"
+    run_review(settings, first, client, verify=False, gates_only=False, again=False)
+    second = _diff(tmp_path)
+    second.text = "B" * 20
+    second.truncated = True
+    second.snapshot_hash = "full-same"
+    appraisal = run_review(settings, second, client, verify=False, gates_only=False, again=False)
+    assert appraisal.round == 2
+    assert client.roles == ["scout_a", "scout_b", "scout_a", "scout_b"]
+
+
 def test_truncated_prefix_does_not_reuse_different_full_diff(tmp_path: Path) -> None:
     client = FakeClient({"scout_a": {"findings": []}, "scout_b": {"findings": []}})
     settings = _settings(tmp_path)

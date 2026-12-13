@@ -555,9 +555,12 @@ def _hosted_pair_mixed() -> bool:
 
 
 def _model_pair_mixed() -> bool:
-    key_from_project = project_loaded_key("OPENROUTER_API_KEY") or project_loaded_key(
-        "OPENAI_API_KEY"
-    )
+    if os.environ.get("OPENROUTER_API_KEY", "").strip():
+        key_from_project = project_loaded_key("OPENROUTER_API_KEY")
+    else:
+        key_from_project = project_loaded_key("OPENAI_API_KEY")
+    if not os.environ.get("OPENAI_BASE_URL", "").strip():
+        return False
     url_from_project = project_loaded_key("OPENAI_BASE_URL")
     return key_from_project != url_from_project
 

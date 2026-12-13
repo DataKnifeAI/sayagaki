@@ -102,6 +102,25 @@ def test_advisory_review_does_not_share_github_state(tmp_path: Path, monkeypatch
     assert advisory_state.is_file()
 
 
+def test_malformed_reviewed_chars_returns_400(tmp_path: Path) -> None:
+    status, body, content_type = review_request(
+        _settings(tmp_path),
+        tmp_path,
+        {
+            "repository": "DataKnifeAI/sayagaki",
+            "branch": "topic",
+            "base_ref": "origin/main",
+            "head_sha": "abc123",
+            "gates_only": True,
+            "reviewed_chars": "bad",
+            "diff": "diff --git a/app.py b/app.py\n",
+        },
+    )
+    assert status == 400
+    assert content_type == "application/json"
+    assert "reviewed_chars" in json.loads(body)["error"]
+
+
 def test_client_truncated_flag_is_stored(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr("sayagaki.server.HttpChatClient", _EmptyClient)
     settings = Settings(
