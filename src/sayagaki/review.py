@@ -344,6 +344,8 @@ def run_review(
                 hour_limit=settings.max_reviews_per_hour,
                 day_limit=settings.max_reviews_per_repo_per_day,
                 channel=settings.spend_channel,
+                pr_key=settings.spend_pr or diff.branch,
+                pr_hour_limit=settings.max_reviews_per_pr_per_hour,
             )
             if blocked:
                 raise SpendLimit(blocked)

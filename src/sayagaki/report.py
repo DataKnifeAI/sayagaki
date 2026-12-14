@@ -41,9 +41,10 @@ def render_markdown(appraisal: Appraisal) -> str:
         lines.extend(["", "## Models"])
         for call in appraisal.calls:
             status = "ok" if call.ok else f"failed: {call.error}"
+            cost = f" · ${call.cost_usd:.4f}" if call.cost_usd else ""
             lines.append(
                 f"- {call.role} `{call.model}` {status} · {call.latency_ms} ms · "
-                f"{call.prompt_tokens}+{call.completion_tokens} tokens"
+                f"{call.prompt_tokens}+{call.completion_tokens} tokens{cost}"
             )
     lines.append("")
     return "\n".join(lines)

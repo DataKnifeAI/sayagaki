@@ -107,5 +107,36 @@ def review_body(payload: dict) -> str:
             continue
         where = f"{item.get('path')}:{item.get('line')}"
         lines.append(f"- `{item.get('severity')}` `{where}` — {item.get('title')}")
+    cost_line = review_cost_line(payload)
+    if cost_line:
+        lines.extend(["", cost_line])
     lines.append("")
     return "\n".join(lines)
+
+
+def review_cost_line(payload: dict) -> str:
+    """One line for the model spend of this appraisal."""
+    calls = payload.get("calls") or []
+    if not isinstance(calls, list) or not calls:
+        return ""
+    prompt = 0
+    completion = 0
+    cost = 0.0
+    priced = False
+    for call in calls:
+        if not isinstance(call, dict):
+            continue
+        prompt += int(call.get("prompt_tokens") or 0)
+        completion += int(call.get("completion_tokens") or 0)
+        raw = call.get("cost_usd")
+        try:
+            amount = float(raw)
+        except (TypeError, ValueError):
+            amount = 0.0
+        if amount:
+            priced = True
+            cost += amount
+    tokens = f"{prompt}+{completion} tokens"
+    if priced:
+        return f"Review cost: ${cost:.4f} ({tokens}, {len(calls)} model calls)."
+    return f"Review cost: unavailable ({tokens}, {len(calls)} model calls)."

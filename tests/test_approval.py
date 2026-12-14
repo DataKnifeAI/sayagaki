@@ -46,6 +46,29 @@ def test_blocking_finding_requests_changes() -> None:
     }
     assert review_event(payload) == "REQUEST_CHANGES"
     assert "Changes requested" in review_body(payload)
+    priced = dict(payload)
+    priced["calls"] = [
+        {
+            "role": "scout_a",
+            "prompt_tokens": 10,
+            "completion_tokens": 4,
+            "cost_usd": 0.0123,
+        }
+    ]
+    assert "Review cost: $0.0123 (10+4 tokens, 1 model calls)." in review_body(priced)
+
+
+def test_skipped_payload_does_not_approve() -> None:
+    payload = {
+        "verdict": "skipped",
+        "summary": "4 model reviews for DataKnifeAI/sayagaki pr:5 in the last hour, cap 4",
+        "findings": [],
+    }
+    assert review_event(payload) is None
+    label, posted, kind = publish_github_review(payload)
+    assert label == "comment"
+    assert kind == "comment"
+    assert "cap 4" in posted["body"]
 
 
 def test_error_payload_does_not_approve() -> None:

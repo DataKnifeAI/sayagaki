@@ -111,6 +111,9 @@ def github_review(*, replay: bool = False) -> int:
         "diff": diff,
         "json": True,
     }
+    pull_request = _event_pull_request_number()
+    if pull_request.isdigit():
+        payload["pull_request"] = pull_request
     endpoint = url.rstrip("/") + "/v1/review"
     headers = {
         "Authorization": f"Bearer {token}",
@@ -136,6 +139,20 @@ def github_review(*, replay: bool = False) -> int:
             err_data = json.loads(body)
         except json.JSONDecodeError:
             err_data = None
+        if exc.code == 429:
+            reason = ""
+            if isinstance(err_data, dict):
+                reason = str(err_data.get("error") or err_data.get("summary") or "")
+            skipped = {
+                "verdict": "skipped",
+                "summary": reason or "Review skipped by the spend cap.",
+                "head_sha": expected or checked_out or "unknown",
+                "findings": [],
+                "calls": [],
+            }
+            review_path.write_text(json.dumps(skipped), encoding="utf-8")
+            print(skipped["summary"])
+            return 0
         if isinstance(err_data, dict) and str(err_data.get("verdict") or "") == "error":
             review_path.unlink(missing_ok=True)
             print(err_data.get("summary") or body)
@@ -163,11 +180,11 @@ def github_review(*, replay: bool = False) -> int:
         if not isinstance(item, dict):
             continue
         print(f"{item.get('severity')} {item.get('path')}:{item.get('line')} {item.get('title')}")
-    if data.get("verdict") == "request_changes":
-        return 2
-    if data.get("verdict") not in {"comment", ""}:
-        return 1
-    return 0
+    # request_changes is a published review. Merge stays gated by that review,
+    # not by a failed CI job. Infra and bad responses still return 1.
+    if data.get("verdict") in {"comment", "request_changes", "skipped", ""}:
+        return 0
+    return 1
 
 
 def github_publish() -> int:
@@ -258,6 +275,27 @@ def github_publish() -> int:
             print(str(exc))
             return 1
     return 0
+
+
+def _event_pull_request_number() -> str:
+    raw = os.environ.get("PR_NUMBER", "").strip()
+    if raw:
+        return raw
+    event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
+    if not event_path or not Path(event_path).is_file():
+        return ""
+    try:
+        event = json.loads(Path(event_path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return ""
+    if not isinstance(event, dict):
+        return ""
+    pull = event.get("pull_request")
+    if isinstance(pull, dict) and pull.get("number"):
+        return str(pull["number"])
+    if event.get("number") and event.get("pull_request") is not None:
+        return str(event["number"])
+    return ""
 
 
 def _pr_head_sha() -> str:

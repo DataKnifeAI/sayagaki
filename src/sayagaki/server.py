@@ -177,6 +177,8 @@ def review_request(
         return 400, body, "application/json"
     repo_state.mkdir(parents=True, exist_ok=True)
     spend_channel = "advisory" if advisory else "github"
+    pull_request = str(payload.get("pull_request") or "").strip()
+    spend_pr = f"pr:{pull_request}" if pull_request.isdigit() else f"branch:{branch}"
     scoped = replace(
         settings,
         repo=repo_state,
@@ -184,6 +186,7 @@ def review_request(
         spend_dir=state_root,
         spend_repository=repository,
         spend_channel=spend_channel,
+        spend_pr=spend_pr,
     )
     client_truncated = bool(payload.get("client_truncated"))
     reviewed_chars, reviewed_error = _reviewed_chars(payload.get("reviewed_chars"))
