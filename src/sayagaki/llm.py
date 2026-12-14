@@ -46,7 +46,7 @@ class HttpChatClient:
         payload: dict[str, Any] = {
             "model": model,
             "temperature": 0.1,
-            "max_tokens": 1800,
+            "max_tokens": 4096,
             "response_format": {"type": "json_object"},
             "reasoning_effort": self.settings.effort,
             "messages": [
@@ -69,6 +69,15 @@ class HttpChatClient:
                 response = self._post(url, headers, payload)
             response.raise_for_status()
             body = response.json()
+            if _reply_unusable(body) and payload.get("reasoning_effort") not in {None, "none"}:
+                # qwen can spend the whole token budget on reasoning unless effort is none.
+                plain = dict(payload)
+                plain["reasoning_effort"] = "none"
+                plain.pop("reasoning", None)
+                response = self._post(url, headers, plain)
+                response.raise_for_status()
+                body = response.json()
+            _raise_if_truncated(body)
             content = _message_content(body)
             usage = body.get("usage") or {}
             call = ModelCall(
@@ -93,6 +102,29 @@ class HttpChatClient:
     def _post(self, url: str, headers: dict[str, str], payload: dict[str, Any]) -> httpx.Response:
         with httpx.Client(timeout=self.settings.timeout_s) as client:
             return client.post(url, headers=headers, json=payload)
+
+
+def _finish_reason(body: dict[str, Any]) -> str:
+    choices = body.get("choices")
+    first = choices[0] if isinstance(choices, list) and choices else None
+    if not isinstance(first, dict):
+        return ""
+    return str(first.get("finish_reason") or "")
+
+
+def _reply_unusable(body: dict[str, Any]) -> bool:
+    if _finish_reason(body) == "length":
+        return True
+    try:
+        _message_content(body)
+    except ValueError:
+        return True
+    return False
+
+
+def _raise_if_truncated(body: dict[str, Any]) -> None:
+    if _finish_reason(body) == "length":
+        raise ValueError("model response was truncated")
 
 
 def _message_content(body: dict[str, Any]) -> str:

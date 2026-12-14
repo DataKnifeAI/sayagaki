@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -179,26 +180,95 @@ def github_publish() -> int:
     if str(data.get("verdict") or "") == "error":
         print("Skipping GitHub review submission for error appraisal.")
         return 0
-    from sayagaki.approval import publish_github_review
+    from sayagaki.approval import finding_key, publish_github_review
 
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    token = os.environ.get("GH_TOKEN", "").strip()
+    if not repo or not token:
+        print("Set GITHUB_REPOSITORY and GH_TOKEN before publishing a review.")
+        return 1
+    headers = _github_headers(token)
+    comments: list[dict[str, Any]] = []
+    open_threads: list[dict[str, Any]] = []
+    try:
+        number = _pull_request_number(repo, token)
+        if not number:
+            print("No pull request found for this review publish.")
+            return 1
+        files = _pull_request_files(repo, number, headers)
+        open_threads = _sayagaki_threads(repo, number, headers)
+    except urllib.error.HTTPError as exc:
+        print(exc.read().decode("utf-8", errors="replace"))
+        return 1
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
+        print(str(exc))
+        return 1
+    comments = _review_comments(data, files, open_threads)
     label, payload, kind = publish_github_review(
         data,
         approve=os.environ.get("APPROVE", "true").lower() == "true",
-        pr_head_sha=os.environ.get("PR_HEAD_SHA", ""),
+        pr_head_sha=_pr_head_sha(),
+        comments=comments or None,
     )
     print(label)
-    repo = os.environ["GITHUB_REPOSITORY"]
-    number = os.environ["PR_NUMBER"]
-    headers = {
-        "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
-        "Accept": "application/vnd.github+json",
-        "Content-Type": "application/json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
     if kind == "review":
         url = f"https://api.github.com/repos/{repo}/pulls/{number}/reviews"
     else:
         url = f"https://api.github.com/repos/{repo}/issues/{number}/comments"
+    if not _post_github(url, headers, payload):
+        if kind == "review" and payload.get("comments"):
+            # A rejected inline comment must not drop the review event.
+            fallback = dict(payload)
+            fallback.pop("comments", None)
+            if not _post_github(url, headers, fallback):
+                return 1
+        else:
+            return 1
+    if kind == "review":
+        keep = {
+            finding_key(item)
+            for item in (data.get("findings") or [])
+            if isinstance(item, dict) and item.get("blocking")
+        }
+        if label == "APPROVE":
+            keep = set()
+        elif label == "REQUEST_CHANGES":
+            try:
+                _post_unplaced_blocking_comments(
+                    repo,
+                    number,
+                    headers,
+                    data,
+                    files,
+                    open_threads,
+                    comments,
+                )
+            except urllib.error.HTTPError as exc:
+                print(exc.read().decode("utf-8", errors="replace"))
+                return 1
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
+                print(str(exc))
+                return 1
+        try:
+            _resolve_stale_threads(headers, open_threads, keep)
+        except urllib.error.HTTPError as exc:
+            print(exc.read().decode("utf-8", errors="replace"))
+            return 1
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
+            print(str(exc))
+            return 1
+    return 0
+
+
+def _pr_head_sha() -> str:
+    return (
+        os.environ.get("PR_HEAD_SHA", "").strip()
+        or os.environ.get("HEAD_SHA", "").strip()
+        or os.environ.get("GITHUB_SHA", "").strip()
+    )
+
+
+def _post_github(url: str, headers: dict[str, str], payload: dict[str, Any]) -> bool:
     request = urllib.request.Request(
         url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
     )
@@ -207,8 +277,312 @@ def github_publish() -> int:
             response.read()
     except urllib.error.HTTPError as exc:
         print(exc.read().decode("utf-8", errors="replace"))
-        return 1
-    return 0
+        return False
+    except (urllib.error.URLError, TimeoutError) as exc:
+        print(str(exc))
+        return False
+    return True
+
+
+def _github_headers(token: str) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
+def _github_json(
+    url: str, headers: dict[str, str], *, payload: dict[str, Any] | None = None
+) -> Any:
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(
+        url, data=data, headers=headers, method="GET" if payload is None else "POST"
+    )
+    with urllib.request.urlopen(request, timeout=60) as response:
+        body = response.read().decode("utf-8")
+    return json.loads(body) if body else None
+
+
+def _pull_request_number(repo: str, token: str) -> str:
+    raw = os.environ.get("PR_NUMBER", "").strip()
+    if raw:
+        return raw
+    event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
+    if event_path and Path(event_path).is_file():
+        try:
+            event = json.loads(Path(event_path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            event = {}
+        if isinstance(event, dict):
+            pull = event.get("pull_request")
+            if isinstance(pull, dict) and pull.get("number"):
+                return str(pull["number"])
+            if event.get("number") and event.get("pull_request") is not None:
+                return str(event["number"])
+    sha = _pr_head_sha()
+    if not sha:
+        return ""
+    headers = _github_headers(token)
+    query = urllib.parse.urlencode({"state": "open", "per_page": "100"})
+    pulls = _github_json(
+        f"https://api.github.com/repos/{repo}/pulls?{query}", headers
+    )
+    if not isinstance(pulls, list):
+        return ""
+    matches = [
+        str(item.get("number"))
+        for item in pulls
+        if isinstance(item, dict)
+        and isinstance(item.get("head"), dict)
+        and str(item["head"].get("sha") or "") == sha
+        and item.get("number")
+    ]
+    return matches[0] if len(matches) == 1 else ""
+
+
+def _pull_request_files(
+    repo: str, number: str, headers: dict[str, str]
+) -> dict[str, dict[str, Any]]:
+    files: dict[str, dict[str, Any]] = {}
+    page = 1
+    while True:
+        query = urllib.parse.urlencode({"per_page": "100", "page": str(page)})
+        batch = _github_json(
+            f"https://api.github.com/repos/{repo}/pulls/{number}/files?{query}",
+            headers,
+        )
+        if not isinstance(batch, list) or not batch:
+            break
+        for item in batch:
+            if isinstance(item, dict) and item.get("filename"):
+                files[str(item["filename"])] = item
+        if len(batch) < 100:
+            break
+        page += 1
+    return files
+
+
+def right_lines_from_patch(patch: str) -> set[int]:
+    """Return RIGHT-side line numbers that GitHub will accept for a review comment."""
+    lines: set[int] = set()
+    new_line = 0
+    for raw in (patch or "").splitlines():
+        if raw.startswith("@@"):
+            try:
+                plus = raw.split("+", 1)[1]
+                start = plus.split(",", 1)[0].split(" ", 1)[0]
+                new_line = int(start)
+            except (IndexError, ValueError):
+                new_line = 0
+            continue
+        if not new_line or raw.startswith("\\") or raw.startswith("-"):
+            continue
+        lines.add(new_line)
+        new_line += 1
+    return lines
+
+
+def _review_comments(
+    payload: dict,
+    files: dict[str, dict[str, Any]],
+    open_threads: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    from sayagaki.approval import finding_comment_body, finding_key
+
+    already = {
+        str(thread.get("key") or "")
+        for thread in open_threads
+        if not thread.get("resolved") and thread.get("key")
+    }
+    comments: list[dict[str, Any]] = []
+    for item in payload.get("findings") or []:
+        if not isinstance(item, dict) or not item.get("blocking"):
+            continue
+        key = finding_key(item)
+        if key in already:
+            continue
+        path = str(item.get("path") or "").strip()
+        file_info = files.get(path)
+        if not file_info:
+            continue
+        body = finding_comment_body(item)
+        try:
+            line = int(item.get("line") or 0)
+        except (TypeError, ValueError):
+            line = 0
+        right = right_lines_from_patch(str(file_info.get("patch") or ""))
+        if line and line in right:
+            comments.append(
+                {
+                    "path": path,
+                    "body": body,
+                    "line": line,
+                    "side": "RIGHT",
+                }
+            )
+    return comments
+
+
+def _sayagaki_threads(
+    repo: str, number: str, headers: dict[str, str]
+) -> list[dict[str, Any]]:
+    owner, name = repo.split("/", 1)
+    threads: list[dict[str, Any]] = []
+    cursor = None
+    while True:
+        data = _github_json(
+            "https://api.github.com/graphql",
+            headers,
+            payload={
+                "query": """
+                query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+                  repository(owner: $owner, name: $name) {
+                    pullRequest(number: $number) {
+                      reviewThreads(first: 100, after: $cursor) {
+                        pageInfo { hasNextPage endCursor }
+                        nodes {
+                          id
+                          isResolved
+                          comments(first: 20) {
+                            nodes { body author { login } }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                """,
+                "variables": {
+                    "owner": owner,
+                    "name": name,
+                    "number": int(number),
+                    "cursor": cursor,
+                },
+            },
+        )
+        if isinstance(data, dict) and data.get("errors"):
+            raise ValueError(str(data.get("errors")))
+        pull = (
+            ((data or {}).get("data") or {})
+            .get("repository", {})
+            .get("pullRequest", {})
+        )
+        block = (pull or {}).get("reviewThreads") or {}
+        for node in block.get("nodes") or []:
+            if not isinstance(node, dict):
+                continue
+            key = _thread_key(node)
+            if not key:
+                continue
+            threads.append(
+                {
+                    "id": node.get("id"),
+                    "resolved": bool(node.get("isResolved")),
+                    "key": key,
+                }
+            )
+        info = block.get("pageInfo") or {}
+        if not info.get("hasNextPage"):
+            break
+        cursor = info.get("endCursor")
+        if not cursor:
+            break
+    return threads
+
+
+def _thread_key(node: dict[str, Any]) -> str:
+    comments = ((node.get("comments") or {}).get("nodes")) or []
+    for comment in comments:
+        if not isinstance(comment, dict):
+            continue
+        author = str(((comment.get("author") or {}).get("login")) or "")
+        if author not in {"github-actions", "github-actions[bot]"}:
+            continue
+        body = str(comment.get("body") or "")
+        start = body.find("<!-- sayagaki:")
+        end = body.find(" -->", start)
+        if start >= 0 and end > start:
+            return body[start + len("<!-- sayagaki:") : end].strip()
+    return ""
+
+
+def _post_unplaced_blocking_comments(
+    repo: str,
+    number: str,
+    headers: dict[str, str],
+    payload: dict,
+    files: dict[str, dict[str, Any]],
+    open_threads: list[dict[str, Any]],
+    placed: list[dict[str, Any]],
+) -> None:
+    """Open resolvable file threads for blocking findings the review could not place."""
+    from sayagaki.approval import finding_comment_body, finding_key
+
+    if not files:
+        return
+    already = {
+        str(thread.get("key") or "")
+        for thread in open_threads
+        if not thread.get("resolved") and thread.get("key")
+    }
+    placed_keys = set()
+    for comment in placed:
+        body = str(comment.get("body") or "")
+        start = body.find("<!-- sayagaki:")
+        end = body.find(" -->", start)
+        if start >= 0 and end > start:
+            placed_keys.add(body[start + len("<!-- sayagaki:") : end].strip())
+    anchor = next(iter(files))
+    commit_id = str(payload.get("head_sha") or _pr_head_sha()).strip()
+    if not commit_id or commit_id == "unknown":
+        return
+    url = f"https://api.github.com/repos/{repo}/pulls/{number}/comments"
+    for item in payload.get("findings") or []:
+        if not isinstance(item, dict) or not item.get("blocking"):
+            continue
+        key = finding_key(item)
+        if key in already or key in placed_keys:
+            continue
+        path = str(item.get("path") or "").strip()
+        target = path if path in files else anchor
+        posted = {
+            "body": finding_comment_body(item),
+            "commit_id": commit_id,
+            "path": target,
+            "subject_type": "file",
+        }
+        if not _post_github(url, headers, posted):
+            raise ValueError(f"could not open a review thread for {key}")
+
+
+def _resolve_stale_threads(
+    headers: dict[str, str],
+    threads: list[dict[str, Any]],
+    keep: set[str],
+) -> None:
+    for thread in threads:
+        key = str(thread.get("key") or "")
+        thread_id = str(thread.get("id") or "")
+        if not thread_id or thread.get("resolved") or key in keep:
+            continue
+        result = _github_json(
+            "https://api.github.com/graphql",
+            headers,
+            payload={
+                "query": """
+                mutation($id: ID!) {
+                  resolveReviewThread(input: {threadId: $id}) {
+                    thread { isResolved }
+                  }
+                }
+                """,
+                "variables": {"id": thread_id},
+            },
+        )
+        if isinstance(result, dict) and result.get("errors"):
+            raise ValueError(str(result.get("errors")))
 
 
 def _review_repo() -> Path:

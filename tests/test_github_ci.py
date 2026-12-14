@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -7,11 +8,13 @@ import pytest
 
 from sayagaki.github_ci import (
     _python_m,
+    _review_comments,
     github_check_config,
     github_install,
     github_publish,
     github_review,
     require_publisher,
+    right_lines_from_patch,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -143,6 +146,192 @@ def test_github_publish_skips_missing_payload(
     assert github_publish() == 0
 
 
+def test_right_lines_from_patch_covers_added_and_context() -> None:
+    patch = "\n".join(
+        [
+            "@@ -1,3 +1,4 @@",
+            " keep",
+            "-gone",
+            "+added",
+            " tail",
+        ]
+    )
+    assert right_lines_from_patch(patch) == {1, 2, 3}
+
+
+def test_review_comments_use_diff_lines_and_skip_open_threads() -> None:
+    payload = {
+        "findings": [
+            {
+                "path": "app.py",
+                "line": 2,
+                "severity": "major",
+                "title": "Broken total",
+                "detail": "Tax missing",
+                "fingerprint": "fp-open",
+                "blocking": True,
+            },
+            {
+                "path": "app.py",
+                "line": 99,
+                "severity": "major",
+                "title": "Outside the hunk",
+                "fingerprint": "fp-file",
+                "blocking": True,
+            },
+            {
+                "path": "missing.py",
+                "line": 1,
+                "severity": "major",
+                "title": "Not in this diff",
+                "fingerprint": "fp-missing",
+                "blocking": True,
+            },
+            {
+                "path": "app.py",
+                "line": 2,
+                "severity": "minor",
+                "title": "Style note",
+                "fingerprint": "fp-note",
+                "blocking": False,
+            },
+        ]
+    }
+    files = {
+        "app.py": {
+            "filename": "app.py",
+            "patch": "@@ -1,2 +1,2 @@\n keep\n+added\n",
+        }
+    }
+    comments = _review_comments(
+        payload,
+        files,
+        [{"key": "fp-open", "resolved": False, "id": "THREAD"}],
+    )
+    assert comments == []
+
+
+def test_github_publish_posts_threads_and_resolves_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "review.json"
+    path.write_text(
+        """{
+          "verdict": "request_changes",
+          "summary": "1 blocking finding.",
+          "head_sha": "deadbeef",
+          "findings": [
+            {
+              "path": "app.py",
+              "line": 2,
+              "severity": "major",
+              "title": "Broken total",
+              "detail": "Tax missing",
+              "fingerprint": "fp-new",
+              "blocking": true
+            },
+            {
+              "path": "sayagaki",
+              "line": 1,
+              "severity": "major",
+              "title": "Incomplete scout coverage",
+              "fingerprint": "fp-cover",
+              "blocking": true
+            }
+          ]
+        }""",
+        encoding="utf-8",
+    )
+    calls: list[tuple[str, str, dict | None]] = []
+
+    class FakeResponse:
+        def __init__(self, payload: object) -> None:
+            self._payload = json.dumps(payload).encode("utf-8")
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def fake_urlopen(request, timeout=60):
+        url = request.full_url
+        method = request.get_method()
+        payload = json.loads(request.data.decode("utf-8")) if request.data else None
+        calls.append((method, url, payload))
+        if url.endswith("/files?per_page=100&page=1"):
+            return FakeResponse(
+                [{"filename": "app.py", "patch": "@@ -1,2 +1,2 @@\n keep\n+added\n"}]
+            )
+        if url.endswith("/graphql") and payload and "reviewThreads" in payload["query"]:
+            return FakeResponse(
+                {
+                    "data": {
+                        "repository": {
+                            "pullRequest": {
+                                "reviewThreads": {
+                                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                    "nodes": [
+                                        {
+                                            "id": "THREAD_OLD",
+                                            "isResolved": False,
+                                            "comments": {
+                                                "nodes": [
+                                                    {
+                                                        "author": {"login": "github-actions"},
+                                                        "body": "old\n<!-- sayagaki:fp-old -->\n",
+                                                    }
+                                                ]
+                                            },
+                                        }
+                                    ],
+                                }
+                            }
+                        }
+                    }
+                }
+            )
+        if url.endswith("/reviews"):
+            return FakeResponse({"id": 1})
+        if url.endswith("/comments"):
+            return FakeResponse({"id": 2})
+        if url.endswith("/graphql"):
+            return FakeResponse(
+                {"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}}
+            )
+        raise AssertionError(url)
+
+    monkeypatch.setenv("REVIEW_JSON", str(path))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "DataKnifeAI/sayagaki")
+    monkeypatch.setenv("GH_TOKEN", "token")
+    monkeypatch.setenv("PR_NUMBER", "4")
+    monkeypatch.setenv("PR_HEAD_SHA", "deadbeef")
+    monkeypatch.setattr("sayagaki.github_ci.urllib.request.urlopen", fake_urlopen)
+    assert github_publish() == 0
+    review_posts = [item for item in calls if item[1].endswith("/reviews")]
+    assert len(review_posts) == 1
+    posted = review_posts[0][2] or {}
+    assert posted["event"] == "REQUEST_CHANGES"
+    assert posted["comments"][0]["path"] == "app.py"
+    assert posted["comments"][0]["line"] == 2
+    assert "<!-- sayagaki:fp-new -->" in posted["comments"][0]["body"]
+    file_comments = [item[2] for item in calls if item[1].endswith("/comments")]
+    assert file_comments[0]["subject_type"] == "file"
+    assert file_comments[0]["path"] == "app.py"
+    assert "<!-- sayagaki:fp-cover -->" in file_comments[0]["body"]
+    resolved = [
+        item[2]
+        for item in calls
+        if item[1].endswith("/graphql")
+        and item[2]
+        and "resolveReviewThread" in item[2]["query"]
+    ]
+    assert resolved[0]["variables"]["id"] == "THREAD_OLD"
+
+
 def test_github_publish_skips_error_verdict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -164,3 +353,10 @@ def test_composite_action_publishes_on_request_changes_exit() -> None:
     assert "steps.review.outputs.exit_code != '0'" in text
     assert "exit ${{ steps.review.outputs.exit_code }}" in text
     assert "GITHUB_EVENT_ACTION" not in text
+
+
+def test_dispatch_publish_posts_replayed_request_changes() -> None:
+    text = (ROOT / ".github/workflows/review.yml").read_text(encoding="utf-8")
+    assert "publish-dispatch:" in text
+    assert "steps.replay.outputs.exit_code == '2'" in text
+    assert "sayagaki github-publish" in text

@@ -36,6 +36,13 @@ def _usable_finding(item: object) -> bool:
     return bool(title and path)
 
 
+def _checked_scout(payload: dict, call: ModelCall) -> tuple[dict, ModelCall]:
+    if call.ok and not _scout_schema_ok(payload):
+        call.ok = False
+        call.error = call.error or "scout reply missing findings list or has malformed entries"
+    return payload, call
+
+
 def _scout_schema_ok(payload: dict) -> bool:
     if not isinstance(payload, dict):
         return False
@@ -359,19 +366,29 @@ def run_review(
                 )
                 payload_a, call_a = future_a.result()
                 payload_b, call_b = future_b.result()
-            if call_a.ok and not _scout_schema_ok(payload_a):
-                call_a.ok = False
-                call_a.error = (
-                    call_a.error
-                    or "scout reply missing findings list or has malformed entries"
-                )
-            if call_b.ok and not _scout_schema_ok(payload_b):
-                call_b.ok = False
-                call_b.error = (
-                    call_b.error
-                    or "scout reply missing findings list or has malformed entries"
-                )
+            payload_a, call_a = _checked_scout(payload_a, call_a)
+            payload_b, call_b = _checked_scout(payload_b, call_b)
             calls.extend([call_a, call_b])
+            if not call_a.ok:
+                payload_a, call_a = _checked_scout(
+                    *client.complete(
+                        role="scout_a",
+                        model=settings.scout_a,
+                        system=SCOUT_SYSTEM,
+                        user=user,
+                    )
+                )
+                calls.append(call_a)
+            if not call_b.ok:
+                payload_b, call_b = _checked_scout(
+                    *client.complete(
+                        role="scout_b",
+                        model=settings.scout_b,
+                        system=SCOUT_SYSTEM,
+                        user=user,
+                    )
+                )
+                calls.append(call_b)
             incomplete = not call_a.ok or not call_b.ok
             adjudication_ok = True
             if not call_a.ok and not call_b.ok:
@@ -397,20 +414,31 @@ def run_review(
                 ]
                 judged: list[Finding] = []
                 if disputed or needs_judge:
+                    judge_user = adjudicator_user(
+                        diff.text,
+                        [
+                            item.to_dict()
+                            for item in disputed + confirmed
+                            if item.severity in BLOCKING or item in disputed
+                        ],
+                    )
                     judge_payload, judge_call = client.complete(
                         role="adjudicator",
                         model=settings.adjudicator,
                         system=ADJUDICATOR_SYSTEM,
-                        user=adjudicator_user(
-                            diff.text,
-                            [
-                                item.to_dict()
-                                for item in disputed + confirmed
-                                if item.severity in BLOCKING or item in disputed
-                            ],
-                        ),
+                        user=judge_user,
                     )
                     calls.append(judge_call)
+                    if not (
+                        judge_call.ok and _adjudication_schema_ok(judge_payload, disputed)
+                    ):
+                        judge_payload, judge_call = client.complete(
+                            role="adjudicator",
+                            model=settings.adjudicator,
+                            system=ADJUDICATOR_SYSTEM,
+                            user=judge_user,
+                        )
+                        calls.append(judge_call)
                     if judge_call.ok and _adjudication_schema_ok(judge_payload, disputed):
                         judged = apply_adjudication(disputed, judge_payload)
                         # Confirmed majors stay unless the adjudicator drops them.

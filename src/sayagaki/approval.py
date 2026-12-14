@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+SAYGAKI_MARK = "<!-- sayagaki:{key} -->"
+
 
 def review_event(payload: dict) -> str | None:
     """Return APPROVE, REQUEST_CHANGES, or None when the payload is not an appraisal."""
@@ -19,8 +21,42 @@ def review_event(payload: dict) -> str | None:
     return None
 
 
+def finding_key(item: dict) -> str:
+    """Stable id for one finding so a later review can match its thread."""
+    fingerprint = str(item.get("fingerprint") or "").strip()
+    if fingerprint:
+        return fingerprint
+    path = str(item.get("path") or "").strip()
+    line = str(item.get("line") or "").strip()
+    title = str(item.get("title") or "").strip()
+    return f"{path}:{line}:{title}"
+
+
+def finding_marker(item: dict) -> str:
+    return SAYGAKI_MARK.format(key=finding_key(item))
+
+
+def finding_comment_body(item: dict) -> str:
+    """Body for one resolvable review thread."""
+    severity = str(item.get("severity") or "minor").strip() or "minor"
+    title = str(item.get("title") or "Finding").strip() or "Finding"
+    detail = str(item.get("detail") or "").strip()
+    evidence = str(item.get("evidence") or "").strip()
+    lines = [f"**{severity}** {title}", ""]
+    if detail:
+        lines.extend([detail, ""])
+    if evidence:
+        lines.extend(["Evidence:", "", f"```\n{evidence}\n```", ""])
+    lines.append(finding_marker(item))
+    return "\n".join(lines).strip() + "\n"
+
+
 def publish_github_review(
-    payload: dict, *, approve: bool = True, pr_head_sha: str = ""
+    payload: dict,
+    *,
+    approve: bool = True,
+    pr_head_sha: str = "",
+    comments: list[dict] | None = None,
 ) -> tuple[str, dict, str]:
     """Build the GitHub API body for an appraisal.
 
@@ -42,6 +78,8 @@ def publish_github_review(
         posted: dict = {"body": body, "event": event}
         if head_sha and head_sha != "unknown":
             posted["commit_id"] = head_sha
+        if comments:
+            posted["comments"] = comments
         return event, posted, "review"
     return event or "comment", {"body": body}, "comment"
 

@@ -14,6 +14,10 @@ variables:
   HARBOR_PROJECT: library
   REVIEW_IMAGE: sayagaki
   OPERATOR_IMAGE: sayagaki-operator
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
+  CARGO_TERM_COLOR: "always"
 
 workflow:
   rules:
@@ -25,9 +29,15 @@ test-python:
   image: harbor.dataknife.net/dockerhub/library/python:3.12-slim
   tags:
     - kubernetes
+  cache:
+    key:
+      files:
+        - pyproject.toml
+      prefix: py312-slim
+    paths:
+      - .cache/pip
   before_script:
-    - apt-get update
-    - apt-get install -y --no-install-recommends git
+    - apt-get update && apt-get install -y --no-install-recommends git make
   script:
     - pip install -e ".[dev]"
     - python -m ruff check src tests
@@ -38,6 +48,16 @@ test-operator:
   image: rust:1.89-bookworm
   tags:
     - kubernetes
+  cache:
+    key:
+      files:
+        - Cargo.lock
+        - Cargo.toml
+      prefix: cargo
+    paths:
+      - .cargo/registry
+      - .cargo/git
+      - target
   script:
     - cargo test --workspace
 
@@ -236,6 +256,16 @@ deploy:
         --overwrite
       wait_deploy_image "$NAMESPACE" sayagaki-operator "$OPERATOR_IMAGE_REF" 300
       echo "Applying the review resource with image $HARBOR_REGISTRY/$HARBOR_PROJECT/$REVIEW_IMAGE:$SHA_TAG"
+      if kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "deployment/$REVIEW_NAME" >/dev/null 2>&1; then
+        # RWO state volume cannot attach to two pods. Recreate stops the old writer first.
+        kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" patch "deployment/$REVIEW_NAME" --type merge \
+          -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'
+        _strategy="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "deployment/$REVIEW_NAME" -o jsonpath='{.spec.strategy.type}')"
+        if [ "$_strategy" != "Recreate" ]; then
+          echo "review Deployment strategy is ${_strategy:-<none>}, expected Recreate"
+          exit 1
+        fi
+      fi
       REVIEW_REPOSITORY="$HARBOR_REGISTRY/$HARBOR_PROJECT/$REVIEW_IMAGE"
       _get_status=0
       _get_out="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get sayagaki "$REVIEW_NAME" 2>&1)" || _get_status=$?
