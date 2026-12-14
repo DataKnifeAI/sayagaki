@@ -6,6 +6,9 @@ a broken contract, or a failing edge the change introduces.
 Treat these as defects when the diff shows the failure: broken CI, a failing
 shell command, RBAC that grants or drops the wrong access, a kube context
 that points at the wrong cluster, and a deploy path that fails open.
+Do not treat a GitHub Action pin (`uses: owner/action@vN`) as missing or
+invalid because you have not seen that tag. Unknown-to-you versions are
+not defects; only flag a pin when the diff shows a broken action path.
 Skip style, naming, and speculative refactors.
 Each finding needs a path from the diff, a line number, a severity, and the failure mode.
 severity is one of: critical, major, minor, info.
@@ -22,6 +25,8 @@ ADJUDICATOR_SYSTEM = """You are the adjudicating reviewer. Return one JSON objec
 You receive the diff, findings the two scouts disagreed on, and findings marked major or critical.
 Keep a finding only when the diff shows the failure. Drop speculation, style, and duplicates.
 Keep CI, shell, RBAC, kube context, and fail-open deploy mistakes when the diff shows that failure.
+Drop GitHub Action version pins that only look unknown. Keep a pin only when the
+diff shows a broken action path, not an unseen @vN tag.
 You may lower severity. Do not invent new findings.
 Incomplete scout coverage is not a clean appraisal.
 Return exactly one JSON object. No markdown, no extra text, no second object.

@@ -499,7 +499,7 @@ def test_mixed_hosted_pair_is_incomplete(tmp_path: Path, monkeypatch) -> None:
     assert "SAYAGAKI_API_TOKEN" in outcome.payload["error"]
 
 
-def test_hosted_review_diff_binds_project_repository(tmp_path: Path, monkeypatch) -> None:
+def test_hosted_review_diff_sends_requested_repository(tmp_path: Path, monkeypatch) -> None:
     _clear_hosted(monkeypatch)
     repo = _init_repo(tmp_path)
     monkeypatch.setenv("SAYAGAKI_URL", "https://sayagaki.example")
@@ -520,8 +520,33 @@ def test_hosted_review_diff_binds_project_repository(tmp_path: Path, monkeypatch
     )
     assert outcome.source == "hosted"
     assert payloads
-    assert payloads[0]["repository"] != "someone/other-repo"
+    assert payloads[0]["repository"] == "someone/other-repo"
     assert payloads[0]["advisory"] is True
+
+
+def test_hosted_review_diff_falls_back_to_checkout_repository(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _clear_hosted(monkeypatch)
+    repo = _init_repo(tmp_path)
+    monkeypatch.setenv("SAYAGAKI_URL", "https://sayagaki.example")
+    monkeypatch.setenv("SAYAGAKI_API_TOKEN", "project-token")
+    payloads: list[dict] = []
+
+    def fake_post(url, **kwargs):
+        payloads.append(kwargs.get("json") or {})
+        return _HostedResponse()
+
+    monkeypatch.setattr("sayagaki.mcp.httpx.post", fake_post)
+    outcome = review_diff(
+        diff=SECRET_DIFF,
+        gates_only=False,
+        repo=str(repo),
+        repository="local",
+    )
+    assert outcome.source == "hosted"
+    assert payloads[0]["repository"] != "local"
+    assert payloads[0]["repository"] == tmp_path.name
 
 
 def test_advisory_checkpoint_uses_per_repo_state_dir(tmp_path: Path) -> None:

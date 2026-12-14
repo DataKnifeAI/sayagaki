@@ -264,7 +264,7 @@ def review_diff(
     settings = load_settings(settings_root)
     payload = {
         "diff": diff,
-        "repository": _bound_repository(root),
+        "repository": _review_repository(repository, root),
         "branch": branch or "HEAD",
         "base_ref": base_ref or "origin/main",
         "head_sha": head_sha or "unknown",
@@ -602,6 +602,20 @@ def _advisory_settings(settings: Settings) -> Settings:
         state_dir=advisory_state,
         spend_dir=spend,
     )
+
+
+def _review_repository(requested: str, root: Path | None) -> str:
+    name = (requested or "").strip()
+    if _looks_like_repo_slug(name):
+        return name
+    return _bound_repository(root)
+
+
+def _looks_like_repo_slug(name: str) -> bool:
+    if name.count("/") != 1 or ".." in name:
+        return False
+    owner, repo = name.split("/", 1)
+    return bool(owner.strip()) and bool(repo.strip())
 
 
 def _bound_repository(root: Path | None) -> str:
