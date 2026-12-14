@@ -362,23 +362,32 @@ deploy:
           sleep 3
         done
         _image="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "deployment/${REVIEW_NAME}" -o jsonpath='{.spec.template.spec.containers[0].image}')"
+        _prev_replicas="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "deployment/${REVIEW_NAME}" -o jsonpath='{.spec.replicas}')"
+        if [ -z "$_prev_replicas" ] || [ "$_prev_replicas" -lt 1 ]; then
+          _prev_replicas=1
+        fi
+        restore_review_deploy() {
+          kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" scale "deployment/${REVIEW_NAME}" --replicas="$_prev_replicas"
+          kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" scale deployment/sayagaki-operator --replicas=1
+        }
         # The final copy runs only after writers stop, so later review writes cannot be lost.
         kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" scale deployment/sayagaki-operator --replicas=0
         if ! wait_pods_gone "$NAMESPACE" "app.kubernetes.io/name=sayagaki-operator"; then
-          kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" scale deployment/sayagaki-operator --replicas=1
+          restore_review_deploy
           exit 1
         fi
         kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" scale "deployment/${REVIEW_NAME}" --replicas=0
         if ! wait_pods_gone "$REVIEW_NAMESPACE" "app.kubernetes.io/instance=${REVIEW_NAME}"; then
-          kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" scale deployment/sayagaki-operator --replicas=1
+          restore_review_deploy
           exit 1
         fi
         if ! copy_review_volume "${REVIEW_NAME}-volume-copy-${CI_PIPELINE_ID:-0}-${CI_JOB_ID:-0}" "$_image"; then
-          kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" scale deployment/sayagaki-operator --replicas=1
+          restore_review_deploy
           exit 1
         fi
         kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" annotate "pvc/${REVIEW_NAME}-data-rwx" \
           sayagaki.dataknife.ai/volume-migrated=true --overwrite
+        # Keep the old writers down until the operator mounts the copied claim.
         kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" scale deployment/sayagaki-operator --replicas=1
       }
       server="$(kubectl --context "$KUBE_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
