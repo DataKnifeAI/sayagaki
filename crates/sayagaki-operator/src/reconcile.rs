@@ -1,12 +1,15 @@
 //! Reconcile Sayagaki into a review Deployment, Service, PVC, and Ingress.
 
 use crate::Ctx;
-use k8s_openapi::api::apps::v1::{Deployment, DeploymentSpec, DeploymentStrategy};
+use k8s_openapi::api::apps::v1::{
+    Deployment, DeploymentSpec, DeploymentStrategy, RollingUpdateDeployment,
+};
 use k8s_openapi::api::core::v1::{
     Container, ContainerPort, EnvVar, EnvVarSource, LocalObjectReference,
-    PersistentVolumeClaim, PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, PodSpec,
-    PodTemplateSpec, ResourceRequirements, Secret, SecretKeySelector, Service, ServicePort,
-    ServiceSpec, Volume, VolumeMount,
+    PersistentVolumeClaim, PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource,
+    PodAffinityTerm, PodAntiAffinity, PodSpec, PodTemplateSpec, ResourceRequirements, Secret,
+    SecretKeySelector, Service, ServicePort, ServiceSpec, Volume, VolumeMount,
+    WeightedPodAffinityTerm,
 };
 use k8s_openapi::api::networking::v1::{
     HTTPIngressPath, HTTPIngressRuleValue, Ingress, IngressBackend, IngressRule, IngressSpec,
@@ -26,6 +29,12 @@ use tracing::info;
 
 const MANAGED_BY: &str = "sayagaki-operator";
 const PORT: i32 = 8080;
+const VOLUME_MIGRATED: &str = "sayagaki.dataknife.ai/volume-migrated";
+
+struct ReviewVolume {
+    claim: String,
+    shared: bool,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -66,21 +75,31 @@ pub async fn reconcile(obj: Arc<Sayagaki>, ctx: Arc<Ctx>) -> Result<Action, Erro
         return Ok(Action::requeue(Duration::from_secs(15)));
     }
 
-    ensure_pvc(&ctx, &ns, &name, &obj, &owner).await?;
-    ensure_deployment(&ctx, &ns, &name, &obj, &owner).await?;
+    let volume = ensure_review_volume(&ctx, &ns, &name, &obj, &owner).await?;
+    ensure_deployment(&ctx, &ns, &name, &obj, &owner, &volume).await?;
     ensure_service(&ctx, &ns, &name, &owner).await?;
     if obj.spec.ingress.enabled {
         ensure_ingress(&ctx, &ns, &name, &obj, &owner).await?;
     }
 
     let ready = deployment_ready(&ctx, &ns, &name).await?;
+    let message = if volume.shared {
+        None
+    } else {
+        Some("Waiting for the shared review volume before scaling past one replica.".into())
+    };
     patch_status(
         &ctx,
         &ns,
         &name,
         SayagakiStatus {
-            phase: Some(if ready { "Ready" } else { "Progressing" }.into()),
-            message: None,
+            phase: Some(if ready && volume.shared {
+                "Ready"
+            } else {
+                "Progressing"
+            }
+            .into()),
+            message,
             cluster_url: Some(cluster_url(&name, &ns)),
             ingress_url: ingress_url(&obj),
             runner_label: obj
@@ -160,29 +179,49 @@ fn image(obj: &Sayagaki) -> String {
     format!("{repo}:{tag}")
 }
 
-async fn ensure_pvc(
-    ctx: &Ctx,
+fn claim_is_shared(pvc: &PersistentVolumeClaim) -> bool {
+    pvc.spec
+        .as_ref()
+        .and_then(|spec| spec.access_modes.as_ref())
+        .map(|modes| modes.iter().any(|mode| mode == "ReadWriteMany"))
+        .unwrap_or(false)
+}
+
+fn volume_migrated(pvc: &PersistentVolumeClaim) -> bool {
+    pvc.metadata
+        .annotations
+        .as_ref()
+        .and_then(|annotations| annotations.get(VOLUME_MIGRATED))
+        .map(|value| value == "true")
+        .unwrap_or(false)
+}
+
+fn shared_claim_name(name: &str, legacy_shared: bool) -> String {
+    if legacy_shared {
+        format!("{name}-data")
+    } else {
+        format!("{name}-data-rwx")
+    }
+}
+
+fn pvc_manifest(
     ns: &str,
+    claim: &str,
     name: &str,
     obj: &Sayagaki,
     owner: &OwnerReference,
-) -> Result<(), Error> {
-    let size = obj
-        .spec
-        .storage
-        .size
-        .clone()
-        .unwrap_or_else(|| "2Gi".into());
-    let pvc = PersistentVolumeClaim {
+    size: String,
+) -> PersistentVolumeClaim {
+    PersistentVolumeClaim {
         metadata: ObjectMeta {
-            name: Some(format!("{name}-data")),
+            name: Some(claim.into()),
             namespace: Some(ns.into()),
             labels: Some(labels(name)),
             owner_references: Some(vec![owner.clone()]),
             ..Default::default()
         },
         spec: Some(PersistentVolumeClaimSpec {
-            access_modes: Some(vec!["ReadWriteOnce".into()]),
+            access_modes: Some(vec!["ReadWriteMany".into()]),
             storage_class_name: obj.spec.storage.storage_class_name.clone(),
             resources: Some(k8s_openapi::api::core::v1::VolumeResourceRequirements {
                 requests: Some(BTreeMap::from([("storage".into(), Quantity(size))])),
@@ -191,15 +230,74 @@ async fn ensure_pvc(
             ..Default::default()
         }),
         ..Default::default()
-    };
+    }
+}
+
+async fn ensure_shared_claim(
+    ctx: &Ctx,
+    ns: &str,
+    claim: &str,
+    name: &str,
+    obj: &Sayagaki,
+    owner: &OwnerReference,
+    size: String,
+) -> Result<(), Error> {
     let api: Api<PersistentVolumeClaim> = Api::namespaced(ctx.client.clone(), ns);
-    api.patch(
-        &format!("{name}-data"),
-        &PatchParams::apply(MANAGED_BY).force(),
-        &Patch::Apply(&pvc),
-    )
-    .await?;
+    if api.get_opt(claim).await?.is_some() {
+        return Ok(());
+    }
+    let pvc = pvc_manifest(ns, claim, name, obj, owner, size);
+    api.create(&kube::api::PostParams::default(), &pvc).await?;
     Ok(())
+}
+
+async fn ensure_review_volume(
+    ctx: &Ctx,
+    ns: &str,
+    name: &str,
+    obj: &Sayagaki,
+    owner: &OwnerReference,
+) -> Result<ReviewVolume, Error> {
+    let size = obj
+        .spec
+        .storage
+        .size
+        .clone()
+        .unwrap_or_else(|| "2Gi".into());
+    let api: Api<PersistentVolumeClaim> = Api::namespaced(ctx.client.clone(), ns);
+    let legacy_name = format!("{name}-data");
+    let legacy = api.get_opt(&legacy_name).await?;
+    let legacy_shared = legacy.as_ref().map(claim_is_shared).unwrap_or(true);
+    if legacy.is_none() || legacy_shared {
+        ensure_shared_claim(ctx, ns, &legacy_name, name, obj, owner, size).await?;
+        return Ok(ReviewVolume {
+            claim: legacy_name,
+            shared: true,
+        });
+    }
+    let shared_name = shared_claim_name(name, false);
+    ensure_shared_claim(ctx, ns, &shared_name, name, obj, owner, size).await?;
+    let shared = api.get_opt(&shared_name).await?;
+    let ready = shared
+        .as_ref()
+        .map(|pvc| {
+            pvc.status
+                .as_ref()
+                .and_then(|status| status.phase.as_deref())
+                == Some("Bound")
+                && volume_migrated(pvc)
+        })
+        .unwrap_or(false);
+    if ready {
+        return Ok(ReviewVolume {
+            claim: shared_name,
+            shared: true,
+        });
+    }
+    Ok(ReviewVolume {
+        claim: legacy_name,
+        shared: false,
+    })
 }
 
 async fn ensure_deployment(
@@ -208,6 +306,7 @@ async fn ensure_deployment(
     name: &str,
     obj: &Sayagaki,
     owner: &OwnerReference,
+    volume: &ReviewVolume,
 ) -> Result<(), Error> {
     let pull_secret = obj
         .spec
@@ -255,16 +354,32 @@ async fn ensure_deployment(
             ..Default::default()
         },
         spec: Some(DeploymentSpec {
-            replicas: Some(obj.spec.replicas.max(1)),
+            replicas: Some(if volume.shared {
+                obj.spec.replicas.max(1)
+            } else {
+                1
+            }),
             selector: LabelSelector {
                 match_labels: Some(labels(name)),
                 ..Default::default()
             },
-            // The review PVC is ReadWriteOnce. Recreate stops the old pod before
-            // the replacement starts so the volume can move without a rollout stall.
-            strategy: Some(DeploymentStrategy {
-                type_: Some("Recreate".into()),
-                rolling_update: None,
+            // A shared volume can stay mounted while the replacement starts.
+            // maxUnavailable 0 keeps the current reviewers Ready until the new
+            // pods pass readiness. The legacy ReadWriteOnce claim still uses
+            // Recreate until the shared volume migration finishes.
+            strategy: Some(if volume.shared {
+                DeploymentStrategy {
+                    type_: Some("RollingUpdate".into()),
+                    rolling_update: Some(RollingUpdateDeployment {
+                        max_surge: Some(IntOrString::Int(1)),
+                        max_unavailable: Some(IntOrString::Int(0)),
+                    }),
+                }
+            } else {
+                DeploymentStrategy {
+                    type_: Some("Recreate".into()),
+                    rolling_update: None,
+                }
             }),
             template: PodTemplateSpec {
                 metadata: Some(ObjectMeta {
@@ -272,6 +387,25 @@ async fn ensure_deployment(
                     ..Default::default()
                 }),
                 spec: Some(PodSpec {
+                    affinity: Some(k8s_openapi::api::core::v1::Affinity {
+                        pod_anti_affinity: Some(PodAntiAffinity {
+                            preferred_during_scheduling_ignored_during_execution: Some(vec![
+                                WeightedPodAffinityTerm {
+                                    weight: 100,
+                                    pod_affinity_term: PodAffinityTerm {
+                                        label_selector: Some(LabelSelector {
+                                            match_labels: Some(labels(name)),
+                                            ..Default::default()
+                                        }),
+                                        topology_key: "kubernetes.io/hostname".into(),
+                                        ..Default::default()
+                                    },
+                                },
+                            ]),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
                     image_pull_secrets: if pull_secret.is_empty() {
                         None
                     } else {
@@ -339,7 +473,7 @@ async fn ensure_deployment(
                         Volume {
                             name: "data".into(),
                             persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
-                                claim_name: format!("{name}-data"),
+                                claim_name: volume.claim.clone(),
                                 ..Default::default()
                             }),
                             ..Default::default()
@@ -498,11 +632,16 @@ async fn deployment_ready(ctx: &Ctx, ns: &str, name: &str) -> Result<bool, Error
     let Some(dep) = api.get_opt(name).await? else {
         return Ok(false);
     };
+    let desired = dep
+        .spec
+        .as_ref()
+        .and_then(|spec| spec.replicas)
+        .unwrap_or(1);
     let ready = dep
         .status
         .and_then(|status| status.ready_replicas)
         .unwrap_or(0);
-    Ok(ready > 0)
+    Ok(ready >= desired && desired > 0)
 }
 
 async fn patch_status(ctx: &Ctx, ns: &str, name: &str, status: SayagakiStatus) -> Result<(), Error> {
@@ -525,7 +664,7 @@ mod tests {
         Sayagaki::new(
             "sayagaki",
             SayagakiSpec {
-                replicas: 1,
+                replicas: 3,
                 image: Default::default(),
                 image_pull_secret: None,
                 open_router: Default::default(),
@@ -553,6 +692,26 @@ mod tests {
             image(&sample()),
             "harbor.dataknife.net/library/sayagaki:0.1.0"
         );
+    }
+
+    #[test]
+    fn shared_claim_keeps_the_legacy_name_when_it_is_already_shared() {
+        assert_eq!(shared_claim_name("sayagaki", true), "sayagaki-data");
+        assert_eq!(shared_claim_name("sayagaki", false), "sayagaki-data-rwx");
+    }
+
+    #[test]
+    fn default_replicas_are_three() {
+        let parsed: sayagaki_crd::Sayagaki = serde_json::from_value(serde_json::json!({
+            "apiVersion": "sayagaki.dataknife.ai/v1alpha1",
+            "kind": "Sayagaki",
+            "metadata": {"name": "sayagaki"},
+            "spec": {
+                "apiTokenSecretRef": {"name": "sayagaki-api-token"}
+            }
+        }))
+        .expect("default replicas");
+        assert_eq!(parsed.spec.replicas, 3);
     }
 
     #[test]

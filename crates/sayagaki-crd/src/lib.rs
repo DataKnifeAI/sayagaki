@@ -139,7 +139,7 @@ pub struct SayagakiSpec {
 }
 
 fn default_replicas() -> i32 {
-    1
+    3
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
