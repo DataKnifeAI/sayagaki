@@ -67,6 +67,9 @@ def test_sayagaki_review_caller_points_at_github_workflows() -> None:
     assert "sayagaki_ref:" in text
     # dc8a87f returned 2 on request_changes; the action fails any nonzero exit.
     assert "dc8a87f8361054fa4423eb904fa1175994171589" not in text
+    # d7332a8 is not on a github-workflows branch; Actions cannot resolve it.
+    assert "d7332a8150207cf299b03a00ccbe46ecad1d0321" not in text
+    assert "2071bc5e53ba6593f24b8c0d405645184b68149a" in text
     assert not (ROOT / ".github/workflows/reusable-review.yml").exists()
     assert not (ROOT / ".github/actions/review/action.yml").exists()
 
