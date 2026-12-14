@@ -272,7 +272,7 @@ deploy:
           echo "    - name: copy"
           echo "      image: ${_image}"
           echo "      imagePullPolicy: IfNotPresent"
-          echo "      command: [\"sh\", \"-c\", \"cp -a --no-preserve=timestamps /from/. /to/\"]"
+          echo "      command: [\"python3\", \"-c\", \"import pathlib,shutil;s,d=pathlib.Path('/from'),pathlib.Path('/to');[shutil.copytree(p,d/p.name,dirs_exist_ok=True,copy_function=shutil.copyfile) if p.is_dir() else shutil.copyfile(p,d/p.name) for p in s.iterdir() if p.name!='lost+found']\"]"
           echo "      volumeMounts:"
           echo "        - name: from"
           echo "          mountPath: /from"
