@@ -1,4 +1,10 @@
-from sayagaki.approval import publish_github_review, review_body, review_event
+from sayagaki.approval import (
+    finding_comment_body,
+    finding_key,
+    publish_github_review,
+    review_body,
+    review_event,
+)
 
 
 def test_clean_appraisal_approves() -> None:
@@ -87,6 +93,39 @@ def test_publish_error_verdict_is_comment_only() -> None:
     assert label == "comment"
     assert kind == "comment"
     assert "event" not in posted
+
+
+def test_publish_includes_resolvable_comments() -> None:
+    payload = {
+        "verdict": "request_changes",
+        "summary": "1 blocking finding.",
+        "head_sha": "deadbeef0000",
+        "findings": [
+            {
+                "severity": "major",
+                "path": "app.py",
+                "line": 8,
+                "title": "Total ignores tax",
+                "detail": "Tax is dropped.",
+                "fingerprint": "abc123",
+                "blocking": True,
+            }
+        ],
+    }
+    comments = [
+        {
+            "path": "app.py",
+            "line": 8,
+            "side": "RIGHT",
+            "body": finding_comment_body(payload["findings"][0]),
+        }
+    ]
+    label, posted, kind = publish_github_review(payload, comments=comments)
+    assert label == "REQUEST_CHANGES"
+    assert kind == "review"
+    assert posted["comments"] == comments
+    assert finding_key(payload["findings"][0]) == "abc123"
+    assert "<!-- sayagaki:abc123 -->" in comments[0]["body"]
 
 
 def test_publish_skips_stale_head() -> None:

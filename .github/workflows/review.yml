@@ -26,3 +26,58 @@ jobs:
       sayagaki_ref: af28257e45e262c5205b3a4ecf38141412c22b57
       again: ${{ github.event_name == 'workflow_dispatch' && inputs.again }}
       review_drafts: ${{ vars.SAYAGAKI_REVIEW_DRAFTS == 'true' }}
+
+  # The reusable action publishes only on pull_request events. A manual
+  # dispatch still needs to post the stored appraisal so CHANGES_REQUESTED
+  # can be replaced by a later APPROVE.
+  publish-dispatch:
+    needs: review
+    # request_changes fails the review job with exit 2 after the appraisal is stored.
+    if: always() && github.event_name == 'workflow_dispatch' && needs.review.result != 'cancelled' && needs.review.result != 'skipped'
+    runs-on: ${{ vars.SAYAGAKI_RUNNER || 'dkai-nprd' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - uses: actions/checkout@v4
+        with:
+          repository: DataKnifeAI/sayagaki
+          path: sayagaki-publisher
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Sayagaki publisher
+        env:
+          SAYAGAKI_PUBLISHER_PATH: ${{ github.workspace }}/sayagaki-publisher
+          PYTHONPATH: ${{ github.workspace }}/sayagaki-publisher/src
+          PYTHONSAFEPATH: "1"
+        run: python3 -P -m sayagaki github-install
+      - name: Replay the stored appraisal
+        id: replay
+        continue-on-error: true
+        env:
+          SAYAGAKI_URL: ${{ vars.SAYAGAKI_URL }}
+          SAYAGAKI_API_TOKEN: ${{ secrets.SAYAGAKI_API_TOKEN }}
+          BASE_REF: main
+          HEAD_SHA: ${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.sha }}
+          REVIEW_JSON: ${{ runner.temp }}/sayagaki-review.json
+          REVIEW_REPO: ${{ github.workspace }}
+          REPLAY: "true"
+        run: >-
+          bash -c 'set +e; sayagaki github-review --replay; code=$?;
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"; exit "$code"'
+      - name: Submit the pull request review
+        if: steps.replay.outputs.exit_code == '0' || steps.replay.outputs.exit_code == '2'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVE: "true"
+          HEAD_SHA: ${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.sha }}
+          REVIEW_JSON: ${{ runner.temp }}/sayagaki-review.json
+        run: sayagaki github-publish
+      - name: Fail the job on review failure
+        if: steps.replay.outputs.exit_code != '0'
+        run: exit ${{ steps.replay.outputs.exit_code }}
