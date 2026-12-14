@@ -229,6 +229,14 @@ def test_github_publish_posts_threads_and_resolves_stale(
               "detail": "Tax missing",
               "fingerprint": "fp-new",
               "blocking": true
+            },
+            {
+              "path": "sayagaki",
+              "line": 1,
+              "severity": "major",
+              "title": "Incomplete scout coverage",
+              "fingerprint": "fp-cover",
+              "blocking": true
             }
           ]
         }""",
@@ -288,6 +296,8 @@ def test_github_publish_posts_threads_and_resolves_stale(
             )
         if url.endswith("/reviews"):
             return FakeResponse({"id": 1})
+        if url.endswith("/comments"):
+            return FakeResponse({"id": 2})
         if url.endswith("/graphql"):
             return FakeResponse(
                 {"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}}
@@ -308,6 +318,10 @@ def test_github_publish_posts_threads_and_resolves_stale(
     assert posted["comments"][0]["path"] == "app.py"
     assert posted["comments"][0]["line"] == 2
     assert "<!-- sayagaki:fp-new -->" in posted["comments"][0]["body"]
+    file_comments = [item[2] for item in calls if item[1].endswith("/comments")]
+    assert file_comments[0]["subject_type"] == "file"
+    assert file_comments[0]["path"] == "app.py"
+    assert "<!-- sayagaki:fp-cover -->" in file_comments[0]["body"]
     resolved = [
         item[2]
         for item in calls

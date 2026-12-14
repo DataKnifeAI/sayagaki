@@ -232,6 +232,23 @@ def github_publish() -> int:
         }
         if label == "APPROVE":
             keep = set()
+        elif label == "REQUEST_CHANGES":
+            try:
+                _post_unplaced_blocking_comments(
+                    repo,
+                    number,
+                    headers,
+                    data,
+                    files,
+                    open_threads,
+                    comments,
+                )
+            except urllib.error.HTTPError as exc:
+                print(exc.read().decode("utf-8", errors="replace"))
+                return 1
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
+                print(str(exc))
+                return 1
         try:
             _resolve_stale_threads(headers, open_threads, keep)
         except urllib.error.HTTPError as exc:
@@ -489,6 +506,55 @@ def _thread_key(node: dict[str, Any]) -> str:
         if start >= 0 and end > start:
             return body[start + len("<!-- sayagaki:") : end].strip()
     return ""
+
+
+def _post_unplaced_blocking_comments(
+    repo: str,
+    number: str,
+    headers: dict[str, str],
+    payload: dict,
+    files: dict[str, dict[str, Any]],
+    open_threads: list[dict[str, Any]],
+    placed: list[dict[str, Any]],
+) -> None:
+    """Open resolvable file threads for blocking findings the review could not place."""
+    from sayagaki.approval import finding_comment_body, finding_key
+
+    if not files:
+        return
+    already = {
+        str(thread.get("key") or "")
+        for thread in open_threads
+        if not thread.get("resolved") and thread.get("key")
+    }
+    placed_keys = set()
+    for comment in placed:
+        body = str(comment.get("body") or "")
+        start = body.find("<!-- sayagaki:")
+        end = body.find(" -->", start)
+        if start >= 0 and end > start:
+            placed_keys.add(body[start + len("<!-- sayagaki:") : end].strip())
+    anchor = next(iter(files))
+    commit_id = str(payload.get("head_sha") or _pr_head_sha()).strip()
+    if not commit_id or commit_id == "unknown":
+        return
+    url = f"https://api.github.com/repos/{repo}/pulls/{number}/comments"
+    for item in payload.get("findings") or []:
+        if not isinstance(item, dict) or not item.get("blocking"):
+            continue
+        key = finding_key(item)
+        if key in already or key in placed_keys:
+            continue
+        path = str(item.get("path") or "").strip()
+        target = path if path in files else anchor
+        posted = {
+            "body": finding_comment_body(item),
+            "commit_id": commit_id,
+            "path": target,
+            "subject_type": "file",
+        }
+        if not _post_github(url, headers, posted):
+            raise ValueError(f"could not open a review thread for {key}")
 
 
 def _resolve_stale_threads(
