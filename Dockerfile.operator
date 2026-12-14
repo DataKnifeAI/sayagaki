@@ -1,12 +1,24 @@
 # sayagaki-operator Harbor image (library/sayagaki-operator).
-# Stay on rust:1.89 — do not COPY a rust-toolchain file into the builder.
+# cargo-chef cooks workspace deps when Cargo.lock is unchanged.
+# Stay on rust:1.89 — do not COPY a rust-toolchain file into planner/builder.
 # Do NOT add a `# syntax=docker/dockerfile:…` line (GitLab rootless buildkit).
 
-FROM rust:1.89-bookworm AS builder
+FROM rust:1.89-bookworm AS chef
 WORKDIR /src
+RUN cargo install cargo-chef --locked --version 0.1.72
+
+FROM chef AS planner
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-RUN cargo build --release -p sayagaki-operator
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS builder
+ENV CARGO_BUILD_JOBS=2
+COPY --from=planner /src/recipe.json recipe.json
+RUN cargo chef cook --release --locked --recipe-path recipe.json
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+RUN cargo build --release --locked -p sayagaki-operator
 
 FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=builder /src/target/release/sayagaki-operator /usr/local/bin/sayagaki-operator

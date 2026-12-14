@@ -48,6 +48,13 @@ test-operator:
   image: rust:1.89-bookworm
   tags:
     - kubernetes
+  # The nprd runner defaults to 1 CPU / 2Gi. Cargo needs the higher cap.
+  variables:
+    KUBERNETES_CPU_REQUEST: "2"
+    KUBERNETES_CPU_LIMIT: "2"
+    KUBERNETES_MEMORY_REQUEST: "3Gi"
+    KUBERNETES_MEMORY_LIMIT: "4Gi"
+    CARGO_BUILD_JOBS: "2"
   cache:
     key:
       files:
@@ -112,6 +119,13 @@ publish-operator:
   needs:
     - test-python
     - test-operator
+  # BuildKit does not see the GitLab cache. Dependency reuse is the
+  # cargo-chef layer plus the registry cache below.
+  variables:
+    KUBERNETES_CPU_REQUEST: "2"
+    KUBERNETES_CPU_LIMIT: "2"
+    KUBERNETES_MEMORY_REQUEST: "3Gi"
+    KUBERNETES_MEMORY_LIMIT: "4Gi"
   script:
     - |
       set -euo pipefail
