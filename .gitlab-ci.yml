@@ -320,6 +320,14 @@ deploy:
           sleep 3
         done
       }
+      # Patch spec.replicas. kubectl scale needs deployments/scale, which
+      # this ServiceAccount did not have on the first cutover.
+      set_deploy_replicas() {
+        _ns="$1"; _dep="$2"; _replicas="$3"
+        kubectl --context "$KUBE_CONTEXT" -n "$_ns" \
+          patch "deployment/${_dep}" --type merge \
+          -p "{\"spec\":{\"replicas\":${_replicas}}}"
+      }
       migrate_review_volume() {
         if ! kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "pvc/${REVIEW_NAME}-data" >/dev/null 2>&1; then
           return 0
@@ -371,16 +379,16 @@ deploy:
         fi
         restore_review_deploy() {
           echo "Restoring ${REVIEW_NAME} to ${_prev_replicas} replica(s) and the operator"
-          kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" scale "deployment/${REVIEW_NAME}" --replicas="$_prev_replicas" || true
-          kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" scale deployment/sayagaki-operator --replicas=1 || true
+          set_deploy_replicas "$REVIEW_NAMESPACE" "$REVIEW_NAME" "$_prev_replicas" || true
+          set_deploy_replicas "$NAMESPACE" sayagaki-operator 1 || true
         }
         # Any exit after writers stop must bring the reviewer back. Clear the
         # trap only after the copy is annotated, so a later operator scale-up
         # can mount the shared claim instead of remounting the old RWO volume.
         trap restore_review_deploy EXIT
-        kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" scale deployment/sayagaki-operator --replicas=0
+        set_deploy_replicas "$NAMESPACE" sayagaki-operator 0
         wait_pods_gone "$NAMESPACE" "app.kubernetes.io/name=sayagaki-operator"
-        kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" scale "deployment/${REVIEW_NAME}" --replicas=0
+        set_deploy_replicas "$REVIEW_NAMESPACE" "$REVIEW_NAME" 0
         wait_pods_gone "$REVIEW_NAMESPACE" "app.kubernetes.io/instance=${REVIEW_NAME}"
         if [ -z "$_image" ]; then
           echo "no ${REVIEW_NAME} deployment image; cannot copy the review volume"
@@ -390,7 +398,7 @@ deploy:
         kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" annotate "pvc/${REVIEW_NAME}-data-rwx" \
           sayagaki.dataknife.ai/volume-migrated=true --overwrite
         trap - EXIT
-        kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" scale deployment/sayagaki-operator --replicas=1
+        set_deploy_replicas "$NAMESPACE" sayagaki-operator 1
       }
       server="$(kubectl --context "$KUBE_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
       case "$server" in
