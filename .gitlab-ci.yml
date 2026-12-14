@@ -251,6 +251,147 @@ deploy:
           sleep 5
         done
       }
+      copy_review_volume() {
+        _pod="$1"
+        _image="$2"
+        if kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "pod/${_pod}" >/dev/null 2>&1; then
+          echo "copy pod ${_pod} already exists; refusing to reuse a prior copy"
+          return 1
+        fi
+        {
+          echo "apiVersion: v1"
+          echo "kind: Pod"
+          echo "metadata:"
+          echo "  name: ${_pod}"
+          echo "  namespace: ${REVIEW_NAMESPACE}"
+          echo "spec:"
+          echo "  restartPolicy: Never"
+          echo "  imagePullSecrets:"
+          echo "    - name: harbor-registry-secret"
+          echo "  containers:"
+          echo "    - name: copy"
+          echo "      image: ${_image}"
+          echo "      imagePullPolicy: IfNotPresent"
+          echo "      command: [\"sh\", \"-c\", \"cp -a /from/. /to/\"]"
+          echo "      volumeMounts:"
+          echo "        - name: from"
+          echo "          mountPath: /from"
+          echo "          readOnly: true"
+          echo "        - name: to"
+          echo "          mountPath: /to"
+          echo "  volumes:"
+          echo "    - name: from"
+          echo "      persistentVolumeClaim:"
+          echo "        claimName: ${REVIEW_NAME}-data"
+          echo "        readOnly: true"
+          echo "    - name: to"
+          echo "      persistentVolumeClaim:"
+          echo "        claimName: ${REVIEW_NAME}-data-rwx"
+        } | kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" create -f -
+        _deadline=$(( $(date +%s) + 120 ))
+        while true; do
+          _phase="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "pod/${_pod}" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+          if [ "$_phase" = "Succeeded" ]; then
+            return 0
+          fi
+          if [ "$_phase" = "Failed" ] || [ "$(date +%s)" -ge "$_deadline" ]; then
+            kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" describe "pod/${_pod}" || true
+            return 1
+          fi
+          sleep 3
+        done
+      }
+      wait_pods_gone() {
+        _ns="$1"
+        _selector="$2"
+        _deadline=$(( $(date +%s) + 120 ))
+        while true; do
+          if ! _out="$(kubectl --context "$KUBE_CONTEXT" -n "$_ns" get pod -l "$_selector" --no-headers)"; then
+            echo "failed to list pods in $_ns matching $_selector"
+            return 1
+          fi
+          if [ -z "$_out" ]; then
+            return 0
+          fi
+          if [ "$(date +%s)" -ge "$_deadline" ]; then
+            echo "pods in $_ns matching $_selector did not stop"
+            return 1
+          fi
+          sleep 3
+        done
+      }
+      migrate_review_volume() {
+        if ! kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "pvc/${REVIEW_NAME}-data" >/dev/null 2>&1; then
+          return 0
+        fi
+        _mode="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "pvc/${REVIEW_NAME}-data" -o jsonpath='{.spec.accessModes[0]}')"
+        if [ "$_mode" = "ReadWriteMany" ]; then
+          return 0
+        fi
+        _migrated="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "pvc/${REVIEW_NAME}-data-rwx" -o jsonpath='{.metadata.annotations.sayagaki\.dataknife\.ai/volume-migrated}' 2>/dev/null || true)"
+        if [ "$_migrated" = "true" ]; then
+          return 0
+        fi
+        _size="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "pvc/${REVIEW_NAME}-data" -o jsonpath='{.spec.resources.requests.storage}')"
+        _class="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "pvc/${REVIEW_NAME}-data" -o jsonpath='{.spec.storageClassName}')"
+        echo "Migrating ${REVIEW_NAME}-data from ${_mode} to ReadWriteMany"
+        set -- \
+          "apiVersion: v1" \
+          "kind: PersistentVolumeClaim" \
+          "metadata:" \
+          "  name: ${REVIEW_NAME}-data-rwx" \
+          "  namespace: ${REVIEW_NAMESPACE}" \
+          "spec:" \
+          "  accessModes:" \
+          "    - ReadWriteMany"
+        if [ -n "$_class" ]; then
+          set -- "$@" "  storageClassName: ${_class}"
+        fi
+        set -- "$@" \
+          "  resources:" \
+          "    requests:" \
+          "      storage: ${_size}"
+        printf '%s\n' "$@" | kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" apply -f -
+        _deadline=$(( $(date +%s) + 120 ))
+        while true; do
+          _phase="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "pvc/${REVIEW_NAME}-data-rwx" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+          if [ "$_phase" = "Bound" ]; then
+            break
+          fi
+          if [ "$(date +%s)" -ge "$_deadline" ]; then
+            echo "shared review volume did not become Bound"
+            exit 1
+          fi
+          sleep 3
+        done
+        _image="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "deployment/${REVIEW_NAME}" -o jsonpath='{.spec.template.spec.containers[0].image}')"
+        _prev_replicas="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "deployment/${REVIEW_NAME}" -o jsonpath='{.spec.replicas}')"
+        if [ -z "$_prev_replicas" ] || [ "$_prev_replicas" -lt 1 ]; then
+          _prev_replicas=1
+        fi
+        restore_review_deploy() {
+          echo "Restoring ${REVIEW_NAME} to ${_prev_replicas} replica(s) and the operator"
+          kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" scale "deployment/${REVIEW_NAME}" --replicas="$_prev_replicas" || true
+          kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" scale deployment/sayagaki-operator --replicas=1 || true
+        }
+        # Any exit after writers stop must bring the reviewer back. Clear the
+        # trap only after the copy is annotated, so a later operator scale-up
+        # can mount the shared claim instead of remounting the old RWO volume.
+        trap restore_review_deploy EXIT
+        kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" scale deployment/sayagaki-operator --replicas=0
+        wait_pods_gone "$NAMESPACE" "app.kubernetes.io/name=sayagaki-operator"
+        kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" scale "deployment/${REVIEW_NAME}" --replicas=0
+        wait_pods_gone "$REVIEW_NAMESPACE" "app.kubernetes.io/instance=${REVIEW_NAME}"
+        if [ -z "$_image" ]; then
+          echo "no ${REVIEW_NAME} deployment image; cannot copy the review volume"
+          exit 1
+        fi
+        copy_review_volume "${REVIEW_NAME}-volume-copy-${CI_PIPELINE_ID:-0}-${CI_JOB_ID:-0}" "$_image" || exit 1
+        kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" annotate "pvc/${REVIEW_NAME}-data-rwx" \
+          sayagaki.dataknife.ai/volume-migrated=true --overwrite
+        trap - EXIT
+        kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" scale deployment/sayagaki-operator --replicas=1
+      }
       server="$(kubectl --context "$KUBE_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
       case "$server" in
         https://nprd-apps.dataknife.net:6443|https://nprd-apps.dataknife.net:6443/) ;;
@@ -270,22 +411,13 @@ deploy:
         --overwrite
       wait_deploy_image "$NAMESPACE" sayagaki-operator "$OPERATOR_IMAGE_REF" 300
       echo "Applying the review resource with image $HARBOR_REGISTRY/$HARBOR_PROJECT/$REVIEW_IMAGE:$SHA_TAG"
-      if kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "deployment/$REVIEW_NAME" >/dev/null 2>&1; then
-        # RWO state volume cannot attach to two pods. Recreate stops the old writer first.
-        kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" patch "deployment/$REVIEW_NAME" --type merge \
-          -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'
-        _strategy="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "deployment/$REVIEW_NAME" -o jsonpath='{.spec.strategy.type}')"
-        if [ "$_strategy" != "Recreate" ]; then
-          echo "review Deployment strategy is ${_strategy:-<none>}, expected Recreate"
-          exit 1
-        fi
-      fi
+      migrate_review_volume
       REVIEW_REPOSITORY="$HARBOR_REGISTRY/$HARBOR_PROJECT/$REVIEW_IMAGE"
       _get_status=0
       _get_out="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get sayagaki "$REVIEW_NAME" 2>&1)" || _get_status=$?
       if [ "$_get_status" -eq 0 ]; then
         kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" patch sayagaki "$REVIEW_NAME" --type merge \
-          -p "{\"spec\":{\"image\":{\"repository\":\"${REVIEW_REPOSITORY}\",\"tag\":\"${SHA_TAG}\"}}}"
+          -p "{\"spec\":{\"replicas\":3,\"image\":{\"repository\":\"${REVIEW_REPOSITORY}\",\"tag\":\"${SHA_TAG}\"}}}"
       elif printf '%s\n' "$_get_out" | grep -Eq 'Error from server \(NotFound\)'; then
         sed -e "s|repository: .*|repository: ${REVIEW_REPOSITORY}|" \
           -e "s|tag: \"0.1.0\"|tag: \"${SHA_TAG}\"|" \
@@ -300,7 +432,21 @@ deploy:
         exit 1
       fi
       wait_deploy_image "$REVIEW_NAMESPACE" "$REVIEW_NAME" "$REVIEW_IMAGE_REF" 300
-      _phase_deadline=$(( $(date +%s) + 90 ))
+      _scale_deadline=$(( $(date +%s) + 300 ))
+      while true; do
+        _strategy="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "deployment/$REVIEW_NAME" -o jsonpath='{.spec.strategy.type}')"
+        _ready="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "deployment/$REVIEW_NAME" -o jsonpath='{.status.readyReplicas}')"
+        echo "review strategy=${_strategy:-<none>} ready=${_ready:-0}"
+        if [ "$_strategy" = "RollingUpdate" ] && [ "${_ready:-0}" -ge 3 ]; then
+          break
+        fi
+        if [ "$(date +%s)" -ge "$_scale_deadline" ]; then
+          echo "review Deployment strategy is ${_strategy:-<none>}, ready replicas ${_ready:-0}; expected RollingUpdate and 3"
+          exit 1
+        fi
+        sleep 5
+      done
+      _phase_deadline=$(( $(date +%s) + 300 ))
       phase=""
       while true; do
         phase="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get sayagaki "$REVIEW_NAME" -o jsonpath='{.status.phase}')"

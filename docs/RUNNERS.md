@@ -26,7 +26,7 @@ The deploy job reads the project file variable `SAYAGAKI_CONFIG` and the kubecon
 
 The manual install below is the first-time path. Later operator updates come from that pipeline.
 
-**Rollout quiesce:** The GitLab deploy job rolls the review image and waits for Kubernetes rollout. It does not serialize writers on the review volume. Before upgrading hosted review logic, scale the review Deployment to zero (or otherwise confirm no old pods are writing) so a stale process cannot overwrite `state.json` after the new revision starts. The operator clamps review replicas to at least one, so flipping replicas in the CR alone is not a safe quiesce—pause writers on the shared volume explicitly.
+**Rollout:** The review Deployment runs three replicas on a ReadWriteMany volume and rolls with `maxUnavailable: 0` and `maxSurge: 1`. The current reviewers stay Ready until the replacement pods pass readiness, so a deploy keeps a reviewer up. Review records and the spend ledger take file locks on that volume. An older ReadWriteOnce claim stays in service at one replica until the deploy job stops the writers, copies that claim onto `sayagaki-data-rwx`, and marks the shared claim migrated. Later deploys keep the current reviewers Ready through the rollout.
 
 1. Build and publish `harbor.dataknife.net/library/sayagaki:0.1.0` and `harbor.dataknife.net/library/sayagaki-operator:0.1.0`.
 2. Put `harbor-registry-secret` in `sayagaki-system` and `sayagaki`.
