@@ -23,7 +23,7 @@ jobs:
     with:
       runner: ${{ vars.SAYAGAKI_RUNNER || 'dkai-nprd' }}
       # Pin the trusted publisher until github-workflows tags a workflows release with sayagaki_ref default.
-      sayagaki_ref: af28257e45e262c5205b3a4ecf38141412c22b57
+      sayagaki_ref: 0ec9e6f4f63170b6f0e233ce40431eb26d71f568
       again: ${{ github.event_name == 'workflow_dispatch' && inputs.again }}
       review_drafts: ${{ vars.SAYAGAKI_REVIEW_DRAFTS == 'true' }}
 
