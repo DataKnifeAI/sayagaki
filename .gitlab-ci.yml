@@ -272,7 +272,7 @@ deploy:
           echo "    - name: copy"
           echo "      image: ${_image}"
           echo "      imagePullPolicy: IfNotPresent"
-          echo "      command: [\"sh\", \"-c\", \"cp -a /from/. /to/\"]"
+          echo "      command: [\"sh\", \"-c\", \"cp -a --no-preserve=timestamps /from/. /to/\"]"
           echo "      volumeMounts:"
           echo "        - name: from"
           echo "          mountPath: /from"

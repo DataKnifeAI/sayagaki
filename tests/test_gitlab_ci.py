@@ -9,6 +9,9 @@ def test_migrate_patches_replicas_instead_of_scale() -> None:
     assert "patch \"deployment/${_dep}\" --type merge" in text
     assert 'scale "deployment/${REVIEW_NAME}"' not in text
     assert "scale deployment/sayagaki-operator" not in text
+    assert "cp -a --no-preserve=timestamps /from/. /to/" in text
+    assert "runAsUser: 0" not in text
+    assert 'cp -a /from/. /to/"' not in text
 
 
 def test_deploy_roles_allow_scale_subresource() -> None:
