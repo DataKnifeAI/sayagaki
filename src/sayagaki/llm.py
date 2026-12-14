@@ -12,6 +12,10 @@ import httpx
 from sayagaki.config import Settings
 from sayagaki.models import ModelCall
 
+_MAX_TOKENS = 4096
+_RETRY_MAX_TOKENS = 8192
+_TRANSIENT_STATUS = {408, 409, 425, 429, 500, 502, 503, 504}
+
 
 class ChatClient(Protocol):
     def complete(
@@ -46,7 +50,7 @@ class HttpChatClient:
         payload: dict[str, Any] = {
             "model": model,
             "temperature": 0.1,
-            "max_tokens": 4096,
+            "max_tokens": _MAX_TOKENS,
             "response_format": {"type": "json_object"},
             "reasoning_effort": self.settings.effort,
             "messages": [
@@ -62,21 +66,15 @@ class HttpChatClient:
         }
         url = self.settings.base_url.rstrip("/") + "/chat/completions"
         try:
-            response = self._post(url, headers, payload)
+            response = self._post_with_retry(url, headers, payload)
             if response.status_code >= 400:
                 payload.pop("reasoning_effort", None)
                 payload.pop("response_format", None)
-                response = self._post(url, headers, payload)
-            response.raise_for_status()
+                response = self._post_with_retry(url, headers, payload)
+            _raise_provider_error(response)
             body = response.json()
-            if _reply_unusable(body) and payload.get("reasoning_effort") not in {None, "none"}:
-                # qwen can spend the whole token budget on reasoning unless effort is none.
-                plain = dict(payload)
-                plain["reasoning_effort"] = "none"
-                plain.pop("reasoning", None)
-                response = self._post(url, headers, plain)
-                response.raise_for_status()
-                body = response.json()
+            if _reply_unusable(body):
+                body = self._recover_unusable(url, headers, payload, body)
             _raise_if_truncated(body)
             content = _message_content(body)
             usage = body.get("usage") or {}
@@ -96,13 +94,52 @@ class HttpChatClient:
                 model=model,
                 ok=False,
                 latency_ms=int((time.perf_counter() - started) * 1000),
-                error=str(exc)[:300],
+                error=_call_error(exc),
             )
             return {}, call
+
+    def _recover_unusable(
+        self,
+        url: str,
+        headers: dict[str, str],
+        payload: dict[str, Any],
+        body: dict[str, Any],
+    ) -> dict[str, Any]:
+        # A length stop is usually a short completion budget, not a bad request shape.
+        wider = dict(payload)
+        wider["max_tokens"] = _RETRY_MAX_TOKENS
+        response = self._post_with_retry(url, headers, wider)
+        if response.status_code < 400:
+            body = response.json()
+            if not _reply_unusable(body):
+                return body
+        if payload.get("reasoning_effort") in {None, "none"}:
+            return body
+        # Some endpoints accept a disabled reasoning retry. GLM rejects that with 400.
+        plain = dict(wider)
+        plain["reasoning_effort"] = "none"
+        plain.pop("reasoning", None)
+        response = self._post_with_retry(url, headers, plain)
+        if response.status_code >= 400:
+            if _reasoning_required(response):
+                return body
+            _raise_provider_error(response)
+        return response.json()
 
     def _post(self, url: str, headers: dict[str, str], payload: dict[str, Any]) -> httpx.Response:
         with httpx.Client(timeout=self.settings.timeout_s) as client:
             return client.post(url, headers=headers, json=payload)
+
+    def _post_with_retry(
+        self, url: str, headers: dict[str, str], payload: dict[str, Any]
+    ) -> httpx.Response:
+        response = self._post(url, headers, payload)
+        for attempt in range(2):
+            if not _retryable_status(response):
+                return response
+            time.sleep(0.4 * (attempt + 1))
+            response = self._post(url, headers, payload)
+        return response
 
 
 def _usage_cost(usage: dict[str, Any]) -> float:
@@ -144,3 +181,56 @@ def _message_content(body: dict[str, Any]) -> str:
     if not isinstance(content, str) or not content.strip():
         raise ValueError("model response content is missing")
     return content
+
+
+def _provider_message(response: httpx.Response) -> str:
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        error = data.get("error")
+        if isinstance(error, dict) and error.get("message"):
+            return str(error["message"]).strip()[:400]
+        if isinstance(error, str) and error.strip():
+            return error.strip()[:400]
+    text = (response.text or "").strip()
+    return text[:400]
+
+
+def _raise_provider_error(response: httpx.Response) -> None:
+    if response.status_code < 400:
+        return
+    detail = _provider_message(response)
+    message = f"HTTP {response.status_code}"
+    if detail:
+        message = f"{message}: {detail}"
+    raise RuntimeError(message)
+
+
+def _call_error(exc: Exception) -> str:
+    text = str(exc).strip() or type(exc).__name__
+    return text[:500]
+
+
+def _reasoning_required(response: httpx.Response) -> bool:
+    message = _provider_message(response).lower()
+    return "reasoning is mandatory" in message or "cannot be disabled" in message
+
+
+def _retryable_status(response: httpx.Response) -> bool:
+    if response.status_code in _TRANSIENT_STATUS:
+        return True
+    if response.status_code != 400:
+        return False
+    message = _provider_message(response).lower()
+    if not message:
+        return True
+    permanent = (
+        "not a valid model",
+        "reasoning is mandatory",
+        "cannot be disabled",
+        "unsupported",
+        "invalid",
+    )
+    return not any(token in message for token in permanent)

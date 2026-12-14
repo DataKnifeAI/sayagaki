@@ -24,5 +24,6 @@ htmlcov/
 # Editors / OS
 .idea/
 .vscode/
+.cursor/mcp.json
 *.swp
 .DS_Store

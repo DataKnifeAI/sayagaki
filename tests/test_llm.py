@@ -32,9 +32,10 @@ def test_trailing_text_is_not_one_json_object() -> None:
 
 
 class _FakeResponse:
-    def __init__(self, payload: dict) -> None:
-        self.status_code = 200
+    def __init__(self, payload: dict, status_code: int = 200, text: str = "") -> None:
+        self.status_code = status_code
         self._payload = payload
+        self.text = text or json.dumps(payload)
 
     def raise_for_status(self) -> None:
         return None
@@ -91,9 +92,10 @@ def test_truncated_finish_reason_is_a_failed_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = HttpChatClient(_settings(tmp_path))
+    budgets: list[int] = []
 
     def fake_post(url, headers, payload):
-        assert payload["max_tokens"] == 4096
+        budgets.append(payload["max_tokens"])
         return _FakeResponse(
             {
                 "choices": [
@@ -111,6 +113,8 @@ def test_truncated_finish_reason_is_a_failed_call(
     assert parsed == {}
     assert call.ok is False
     assert "truncated" in call.error
+    assert budgets[0] == 4096
+    assert 8192 in budgets
 
 
 def test_reasoning_budget_exhaustion_retries_without_reasoning(
@@ -146,9 +150,11 @@ def test_reasoning_budget_exhaustion_retries_without_reasoning(
     parsed, call = client.complete(role="scout_b", model="scout-b", system="s", user="u")
     assert call.ok is True
     assert parsed == {"findings": []}
-    assert len(seen) == 2
-    assert seen[1]["reasoning_effort"] == "none"
-    assert seen[1]["response_format"] == {"type": "json_object"}
+    assert len(seen) == 3
+    assert seen[1]["max_tokens"] == 8192
+    assert seen[1]["reasoning_effort"] == "low"
+    assert seen[2]["reasoning_effort"] == "none"
+    assert seen[2]["response_format"] == {"type": "json_object"}
 
 
 def test_empty_findings_object_is_a_valid_reply(
@@ -185,3 +191,57 @@ def test_provider_cost_is_kept_on_the_call(
     assert call.prompt_tokens == 11
     assert call.completion_tokens == 3
     assert call.cost_usd == 0.0042
+
+
+def test_provider_400_keeps_the_error_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = HttpChatClient(_settings(tmp_path))
+
+    def fake_post(url, headers, payload):
+        return _FakeResponse(
+            {"error": {"message": "z-ai/glm-5.3-flash is not a valid model ID", "code": 400}},
+            status_code=400,
+        )
+
+    monkeypatch.setattr(client, "_post", fake_post)
+    parsed, call = client.complete(role="scout_a", model="scout-a", system="s", user="u")
+    assert parsed == {}
+    assert call.ok is False
+    assert "not a valid model ID" in call.error
+
+
+def test_mandatory_reasoning_fallback_does_not_hide_truncation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = HttpChatClient(_settings(tmp_path))
+
+    def fake_post(url, headers, payload):
+        if payload.get("reasoning_effort") == "none":
+            return _FakeResponse(
+                {
+                    "error": {
+                        "message": (
+                            "Reasoning is mandatory for this endpoint "
+                            "and cannot be disabled."
+                        ),
+                        "code": 400,
+                    }
+                },
+                status_code=400,
+            )
+        return _FakeResponse(
+            {
+                "choices": [
+                    {"finish_reason": "length", "message": {"content": None}},
+                ],
+                "usage": {},
+            }
+        )
+
+    monkeypatch.setattr(client, "_post", fake_post)
+    parsed, call = client.complete(role="scout_a", model="scout-a", system="s", user="u")
+    assert parsed == {}
+    assert call.ok is False
+    assert "truncated" in call.error
+    assert "400" not in call.error

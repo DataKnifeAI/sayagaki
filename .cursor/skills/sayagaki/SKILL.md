@@ -26,10 +26,12 @@ Appraise the current diff before it hits GitHub. A pull request is not required.
 
 ## Path
 
-1. If Sayagaki MCP tools are available, call them.
-2. Otherwise run the local CLI in the repository under review.
+1. MCP `review_local` / `review_diff`. Hosted API when `SAYAGAKI_URL` and `SAYAGAKI_API_TOKEN` are set for this project (`source: hosted`).
+2. Fallback: local CLI `sayagaki review --json` in the repository under review (`source: local`).
+3. On `request_changes`, fix the blocking findings, re-run the appraisal, then push. Do not open a pull request just to get a review.
+4. Do not merge unattended. Merge stays a human step until this loop is proven on real PRs.
 
-Hosted review is used only when `SAYAGAKI_URL` and `SAYAGAKI_API_TOKEN` are set for this project. When they are not set, use the local engine. If a live model call needs a key and none has been provided for this project, stop the live call and say so. `gates_only` still runs the local gates without a model key.
+Hosted review is used only when both URL and token are set for this project. When they are not set, use the local engine. If a live model call needs a key and none has been provided for this project, stop the live call and say so. `gates_only` still runs the local gates without a model key.
 
 ## MCP
 

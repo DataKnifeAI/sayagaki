@@ -167,6 +167,7 @@ def review_record(
     snapshot_hash: str = "",
     verified: bool = False,
     reviewed_chars: int = 0,
+    calls: list[Any] | None = None,
 ) -> dict[str, Any]:
     closed = set(previous.get("closed") or [])
     open_before = {
@@ -198,8 +199,32 @@ def review_record(
         "verdict": "request_changes" if any(item.blocking for item in stored) else "comment",
         "summary": summary,
         "coverage_complete": bool(coverage_complete),
+        "calls": _stored_call_dicts(calls),
         "revision": record_revision(previous),
     }
+
+
+def _stored_call_dicts(calls: list[Any] | None) -> list[dict[str, Any]]:
+    stored: list[dict[str, Any]] = []
+    for item in calls or []:
+        if isinstance(item, dict):
+            stored.append(dict(item))
+            continue
+        to_dict = getattr(item, "__dict__", None)
+        if isinstance(to_dict, dict):
+            stored.append(
+                {
+                    "role": str(getattr(item, "role", "") or ""),
+                    "model": str(getattr(item, "model", "") or ""),
+                    "ok": bool(getattr(item, "ok", False)),
+                    "latency_ms": int(getattr(item, "latency_ms", 0) or 0),
+                    "prompt_tokens": int(getattr(item, "prompt_tokens", 0) or 0),
+                    "completion_tokens": int(getattr(item, "completion_tokens", 0) or 0),
+                    "cost_usd": float(getattr(item, "cost_usd", 0) or 0),
+                    "error": str(getattr(item, "error", "") or ""),
+                }
+            )
+    return stored
 
 
 def save_review_record(
