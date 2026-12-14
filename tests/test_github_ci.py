@@ -65,6 +65,8 @@ def test_sayagaki_review_caller_points_at_github_workflows() -> None:
     text = (ROOT / ".github/workflows/review.yml").read_text(encoding="utf-8")
     assert "DataKnifeAI/github-workflows/.github/workflows/reusable-sayagaki-review.yml" in text
     assert "sayagaki_ref:" in text
+    # dc8a87f returned 2 on request_changes; the action fails any nonzero exit.
+    assert "dc8a87f8361054fa4423eb904fa1175994171589" not in text
     assert not (ROOT / ".github/workflows/reusable-review.yml").exists()
     assert not (ROOT / ".github/actions/review/action.yml").exists()
 
