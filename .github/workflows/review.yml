@@ -17,14 +17,15 @@ permissions:
 
 jobs:
   review:
-    uses: DataKnifeAI/github-workflows/.github/workflows/reusable-sayagaki-review.yml@d7332a8150207cf299b03a00ccbe46ecad1d0321
+    uses: DataKnifeAI/github-workflows/.github/workflows/reusable-sayagaki-review.yml@2071bc5e53ba6593f24b8c0d405645184b68149a
     secrets:
       SAYAGAKI_API_TOKEN: ${{ secrets.SAYAGAKI_API_TOKEN }}
     with:
       runner: ${{ vars.SAYAGAKI_RUNNER || 'dkai-nprd' }}
-      # Trusted publisher: github-review returns 0 after a published
-      # request_changes so the composite action does not fail the check.
-      sayagaki_ref: dba5fb2f2fde3312365ef72cef7dff6692dfe2ab
+      # Reusable workflow SHA must be on a live github-workflows ref.
+      # d7332a8 lived only on deleted feat/sayagaki-review; Actions failed in 0s.
+      # Publisher on main returns 0 after a published request_changes.
+      sayagaki_ref: 97c368455ac365e8b3e0f4e207aff55b0379fac7
       again: ${{ github.event_name == 'workflow_dispatch' && inputs.again }}
       review_drafts: ${{ vars.SAYAGAKI_REVIEW_DRAFTS == 'true' }}
 
