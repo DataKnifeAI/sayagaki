@@ -177,7 +177,7 @@ def _incomplete_coverage(call_a: ModelCall, call_b: ModelCall) -> Finding:
             "A scout reply was missing, failed, or unparseable. "
             "Incomplete scout coverage is not a clean appraisal."
         ),
-        evidence="; ".join(failed)[:240],
+        evidence="; ".join(failed)[:800],
         source="gate",
         blocking=True,
     )
@@ -276,7 +276,7 @@ def replay_stored_review(settings: Settings, diff: ReviewDiff) -> Appraisal | No
         verdict=appraisal.verdict,
         summary=appraisal.summary,
         findings=appraisal.findings,
-        calls=[],
+        calls=appraisal.calls,
         round=appraisal.round,
         incremental=appraisal.incremental,
         truncated=appraisal.truncated,
@@ -515,6 +515,7 @@ def run_review(
             snapshot_hash=snapshot_hash,
             verified=verify,
             reviewed_chars=len(diff.text),
+            calls=calls,
         )
         if save_review_record(
             settings.state_path,
@@ -589,6 +590,30 @@ def _cached_snapshot_matches(
     return True
 
 
+def _stored_calls(previous: dict) -> list[ModelCall]:
+    calls: list[ModelCall] = []
+    for item in previous.get("calls") or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            cost = float(item.get("cost_usd") or 0)
+        except (TypeError, ValueError):
+            cost = 0.0
+        calls.append(
+            ModelCall(
+                role=str(item.get("role") or ""),
+                model=str(item.get("model") or ""),
+                ok=bool(item.get("ok")),
+                latency_ms=int(item.get("latency_ms") or 0),
+                prompt_tokens=int(item.get("prompt_tokens") or 0),
+                completion_tokens=int(item.get("completion_tokens") or 0),
+                cost_usd=cost,
+                error=str(item.get("error") or ""),
+            )
+        )
+    return calls
+
+
 def _cached_appraisal(previous: dict, diff: ReviewDiff) -> Appraisal:
     findings = []
     for item in previous.get("findings") or []:
@@ -617,7 +642,7 @@ def _cached_appraisal(previous: dict, diff: ReviewDiff) -> Appraisal:
         verdict=verdict,
         summary=summary,
         findings=findings,
-        calls=[],
+        calls=_stored_calls(previous),
         round=int(previous.get("rounds") or 1),
         incremental=diff.incremental,
         truncated=_stored_truncated(previous, diff),

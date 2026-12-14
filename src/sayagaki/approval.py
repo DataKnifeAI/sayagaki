@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 SAYGAKI_MARK = "<!-- sayagaki:{key} -->"
+REVIEW_KEYWORD = "sayagaki-review"
 
 
 def review_event(payload: dict) -> str | None:
@@ -42,7 +43,7 @@ def finding_comment_body(item: dict) -> str:
     title = str(item.get("title") or "Finding").strip() or "Finding"
     detail = str(item.get("detail") or "").strip()
     evidence = str(item.get("evidence") or "").strip()
-    lines = [f"**{severity}** {title}", ""]
+    lines = [REVIEW_KEYWORD, "", f"**{severity}** {title}", ""]
     if detail:
         lines.extend([detail, ""])
     if evidence:
@@ -88,6 +89,8 @@ def review_body(payload: dict) -> str:
     lines = [
         "## Sayagaki appraisal",
         "",
+        REVIEW_KEYWORD,
+        "",
         f"**Verdict:** {payload.get('verdict', 'error')}",
         f"**Summary:** {payload.get('summary') or payload.get('error') or 'No summary.'}",
         "",
@@ -107,27 +110,83 @@ def review_body(payload: dict) -> str:
             continue
         where = f"{item.get('path')}:{item.get('line')}"
         lines.append(f"- `{item.get('severity')}` `{where}` — {item.get('title')}")
-    cost_line = review_cost_line(payload)
-    if cost_line:
-        lines.extend(["", cost_line])
-    lines.append("")
+    lines.extend(["", *review_stats_lines(payload), ""])
     return "\n".join(lines)
 
 
 def review_cost_line(payload: dict) -> str:
     """One line for the model spend of this appraisal."""
+    stats = _call_stats(payload)
+    if stats is None:
+        return ""
+    tokens = f"{stats['prompt']}+{stats['completion']} tokens"
+    calls = stats["calls"]
+    if stats["priced"]:
+        return f"Review cost: ${stats['cost']:.4f} ({tokens}, {calls} model calls)."
+    return f"Review cost: unavailable ({tokens}, {calls} model calls)."
+
+
+def review_stats_lines(payload: dict) -> list[str]:
+    """Cost, model, and call stats for the published review comment."""
+    lines = ["### Review stats"]
+    round_no = payload.get("round")
+    if round_no not in {None, ""}:
+        lines.append(f"- Round: {round_no}")
+    if "incremental" in payload:
+        lines.append(f"- Mode: {'incremental' if payload.get('incremental') else 'full'}")
+    if payload.get("truncated"):
+        lines.append("- Diff: truncated")
+    head = str(payload.get("head_sha") or "").strip()
+    if head and head != "unknown":
+        lines.append(f"- Head: `{head[:12]}`")
+    stats = _call_stats(payload)
+    if stats is None:
+        lines.append("- Cost: unavailable")
+        lines.append("- Models: unavailable")
+        return lines
+    if stats["priced"]:
+        lines.append(f"- Cost: ${stats['cost']:.4f}")
+    else:
+        lines.append("- Cost: unavailable")
+    lines.append(f"- Tokens: {stats['prompt']}+{stats['completion']}")
+    lines.append(f"- Latency: {stats['latency_ms']} ms")
+    lines.append(f"- Calls: {stats['calls']}")
+    lines.append("- Models:")
+    for call in stats["rows"]:
+        status = "ok" if call.get("ok", True) else f"failed: {call.get('error') or 'no reply'}"
+        cost = ""
+        try:
+            amount = float(call.get("cost_usd") or 0)
+        except (TypeError, ValueError):
+            amount = 0.0
+        if amount:
+            cost = f" · ${amount:.4f}"
+        lines.append(
+            f"  - {call.get('role') or 'model'} `{call.get('model') or 'unknown'}` "
+            f"{status} · {int(call.get('latency_ms') or 0)} ms · "
+            f"{int(call.get('prompt_tokens') or 0)}"
+            f"+{int(call.get('completion_tokens') or 0)} tokens"
+            f"{cost}"
+        )
+    return lines
+
+
+def _call_stats(payload: dict) -> dict | None:
     calls = payload.get("calls") or []
     if not isinstance(calls, list) or not calls:
-        return ""
+        return None
+    rows = [call for call in calls if isinstance(call, dict)]
+    if not rows:
+        return None
     prompt = 0
     completion = 0
+    latency = 0
     cost = 0.0
     priced = False
-    for call in calls:
-        if not isinstance(call, dict):
-            continue
+    for call in rows:
         prompt += int(call.get("prompt_tokens") or 0)
         completion += int(call.get("completion_tokens") or 0)
+        latency += int(call.get("latency_ms") or 0)
         raw = call.get("cost_usd")
         try:
             amount = float(raw)
@@ -136,7 +195,12 @@ def review_cost_line(payload: dict) -> str:
         if amount:
             priced = True
             cost += amount
-    tokens = f"{prompt}+{completion} tokens"
-    if priced:
-        return f"Review cost: ${cost:.4f} ({tokens}, {len(calls)} model calls)."
-    return f"Review cost: unavailable ({tokens}, {len(calls)} model calls)."
+    return {
+        "rows": rows,
+        "prompt": prompt,
+        "completion": completion,
+        "latency_ms": latency,
+        "cost": cost,
+        "priced": priced,
+        "calls": len(rows),
+    }

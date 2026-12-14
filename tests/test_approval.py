@@ -3,6 +3,7 @@ from sayagaki.approval import (
     finding_key,
     publish_github_review,
     review_body,
+    review_cost_line,
     review_event,
 )
 
@@ -46,16 +47,30 @@ def test_blocking_finding_requests_changes() -> None:
     }
     assert review_event(payload) == "REQUEST_CHANGES"
     assert "Changes requested" in review_body(payload)
+    assert "sayagaki-review" in review_body(payload)
     priced = dict(payload)
+    priced["round"] = 2
+    priced["incremental"] = False
+    priced["head_sha"] = "2797b1f9c88a"
     priced["calls"] = [
         {
             "role": "scout_a",
+            "model": "z-ai/glm-5.3-flash",
+            "ok": True,
+            "latency_ms": 1800,
             "prompt_tokens": 10,
             "completion_tokens": 4,
             "cost_usd": 0.0123,
         }
     ]
-    assert "Review cost: $0.0123 (10+4 tokens, 1 model calls)." in review_body(priced)
+    body = review_body(priced)
+    assert review_cost_line(priced) == "Review cost: $0.0123 (10+4 tokens, 1 model calls)."
+    assert "### Review stats" in body
+    assert "- Cost: $0.0123" in body
+    assert "- Tokens: 10+4" in body
+    assert "- Latency: 1800 ms" in body
+    assert "- Round: 2" in body
+    assert "scout_a `z-ai/glm-5.3-flash` ok" in body
 
 
 def test_skipped_payload_does_not_approve() -> None:
@@ -148,6 +163,7 @@ def test_publish_includes_resolvable_comments() -> None:
     assert kind == "review"
     assert posted["comments"] == comments
     assert finding_key(payload["findings"][0]) == "abc123"
+    assert "sayagaki-review" in comments[0]["body"]
     assert "<!-- sayagaki:abc123 -->" in comments[0]["body"]
 
 
