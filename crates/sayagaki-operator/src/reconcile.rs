@@ -187,6 +187,34 @@ fn claim_is_shared(pvc: &PersistentVolumeClaim) -> bool {
         .unwrap_or(false)
 }
 
+fn claim_ready_for_cutover(
+    bound: bool,
+    migrated: bool,
+    mounted_claim: Option<&str>,
+    shared_name: &str,
+) -> bool {
+    bound && (migrated || mounted_claim == Some(shared_name))
+}
+
+async fn deployment_claim(ctx: &Ctx, ns: &str, name: &str) -> Result<Option<String>, Error> {
+    let api: Api<Deployment> = Api::namespaced(ctx.client.clone(), ns);
+    let Some(dep) = api.get_opt(name).await? else {
+        return Ok(None);
+    };
+    let claim = dep
+        .spec
+        .and_then(|spec| spec.template.spec)
+        .and_then(|spec| spec.volumes)
+        .into_iter()
+        .flatten()
+        .find_map(|volume| {
+            volume
+                .persistent_volume_claim
+                .map(|source| source.claim_name)
+        });
+    Ok(claim)
+}
+
 fn volume_migrated(pvc: &PersistentVolumeClaim) -> bool {
     pvc.metadata
         .annotations
@@ -278,16 +306,14 @@ async fn ensure_review_volume(
     let shared_name = shared_claim_name(name, false);
     ensure_shared_claim(ctx, ns, &shared_name, name, obj, owner, size).await?;
     let shared = api.get_opt(&shared_name).await?;
-    let ready = shared
+    let bound = shared
         .as_ref()
-        .map(|pvc| {
-            pvc.status
-                .as_ref()
-                .and_then(|status| status.phase.as_deref())
-                == Some("Bound")
-                && volume_migrated(pvc)
-        })
-        .unwrap_or(false);
+        .and_then(|pvc| pvc.status.as_ref())
+        .and_then(|status| status.phase.as_deref())
+        == Some("Bound");
+    let migrated = shared.as_ref().map(volume_migrated).unwrap_or(false);
+    let mounted = deployment_claim(ctx, ns, name).await?;
+    let ready = claim_ready_for_cutover(bound, migrated, mounted.as_deref(), &shared_name);
     if ready {
         return Ok(ReviewVolume {
             claim: shared_name,
@@ -692,6 +718,28 @@ mod tests {
             image(&sample()),
             "harbor.dataknife.net/library/sayagaki:0.1.0"
         );
+    }
+
+    #[test]
+    fn cutover_accepts_a_bound_claim_already_mounted_by_the_deployment() {
+        assert!(claim_ready_for_cutover(
+            true,
+            false,
+            Some("sayagaki-data-rwx"),
+            "sayagaki-data-rwx"
+        ));
+        assert!(!claim_ready_for_cutover(
+            true,
+            false,
+            Some("sayagaki-data"),
+            "sayagaki-data-rwx"
+        ));
+        assert!(claim_ready_for_cutover(
+            true,
+            true,
+            Some("sayagaki-data"),
+            "sayagaki-data-rwx"
+        ));
     }
 
     #[test]
