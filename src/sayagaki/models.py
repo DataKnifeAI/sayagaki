@@ -33,6 +33,7 @@ class ModelCall:
     latency_ms: int
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    cost_usd: float = 0.0
     error: str = ""
 
 

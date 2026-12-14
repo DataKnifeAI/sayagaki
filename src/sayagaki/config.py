@@ -32,8 +32,10 @@ class Settings:
     spend_dir: Path | None = None
     spend_repository: str | None = None
     spend_channel: str = "local"
-    max_reviews_per_hour: int = 6
-    max_reviews_per_repo_per_day: int = 8
+    max_reviews_per_hour: int = 24
+    max_reviews_per_pr_per_hour: int = 4
+    max_reviews_per_repo_per_day: int = 0
+    spend_pr: str = ""
 
     @property
     def state_path(self) -> Path:
@@ -130,10 +132,13 @@ def load_settings(repo: Path) -> Settings:
         review.get("max_rounds") or "2"
     )
     hour_raw = os.environ.get("SAYAGAKI_MAX_REVIEWS_PER_HOUR", "").strip() or str(
-        review.get("max_reviews_per_hour") or "6"
+        review.get("max_reviews_per_hour") or "24"
+    )
+    pr_hour_raw = os.environ.get("SAYAGAKI_MAX_REVIEWS_PER_PR_PER_HOUR", "").strip() or str(
+        review.get("max_reviews_per_pr_per_hour") or "4"
     )
     day_raw = os.environ.get("SAYAGAKI_MAX_REVIEWS_PER_REPO_PER_DAY", "").strip() or str(
-        review.get("max_reviews_per_repo_per_day") or "8"
+        review.get("max_reviews_per_repo_per_day") or "0"
     )
     return Settings(
         api_key=api_key,
@@ -148,6 +153,7 @@ def load_settings(repo: Path) -> Settings:
         repo=repo,
         state_dir=_state_dir(),
         max_reviews_per_hour=int(hour_raw),
+        max_reviews_per_pr_per_hour=int(pr_hour_raw),
         max_reviews_per_repo_per_day=int(day_raw),
     )
 

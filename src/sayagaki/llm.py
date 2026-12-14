@@ -87,6 +87,7 @@ class HttpChatClient:
                 latency_ms=int((time.perf_counter() - started) * 1000),
                 prompt_tokens=int(usage.get("prompt_tokens") or 0),
                 completion_tokens=int(usage.get("completion_tokens") or 0),
+                cost_usd=_usage_cost(usage),
             )
             return extract_json(content), call
         except Exception as exc:  # noqa: BLE001 - surface provider failures to the appraisal
@@ -102,6 +103,14 @@ class HttpChatClient:
     def _post(self, url: str, headers: dict[str, str], payload: dict[str, Any]) -> httpx.Response:
         with httpx.Client(timeout=self.settings.timeout_s) as client:
             return client.post(url, headers=headers, json=payload)
+
+
+def _usage_cost(usage: dict[str, Any]) -> float:
+    raw = usage.get("cost", usage.get("total_cost"))
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _finish_reason(body: dict[str, Any]) -> str:

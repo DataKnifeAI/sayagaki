@@ -165,3 +165,23 @@ def test_empty_findings_object_is_a_valid_reply(
     parsed, call = client.complete(role="scout_a", model="scout-a", system="s", user="u")
     assert call.ok is True
     assert parsed == {"findings": []}
+
+
+def test_provider_cost_is_kept_on_the_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = HttpChatClient(_settings(tmp_path))
+
+    def fake_post(url, headers, payload):
+        return _FakeResponse(
+            {
+                "choices": [{"message": {"content": '{"findings":[]}'}}],
+                "usage": {"prompt_tokens": 11, "completion_tokens": 3, "cost": 0.0042},
+            }
+        )
+
+    monkeypatch.setattr(client, "_post", fake_post)
+    _parsed, call = client.complete(role="scout_a", model="scout-a", system="s", user="u")
+    assert call.prompt_tokens == 11
+    assert call.completion_tokens == 3
+    assert call.cost_usd == 0.0042

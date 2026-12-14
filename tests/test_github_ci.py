@@ -1,7 +1,9 @@
+import io
 import json
 import os
 import subprocess
 import sys
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -126,6 +128,94 @@ def test_git_runs_in_github_workspace(tmp_path: Path, monkeypatch: pytest.Monkey
 
     assert _git("rev-parse", "HEAD") == "deadbeef"
     assert seen["cwd"] == tmp_path
+
+
+class _Response:
+    def __init__(self, body: str) -> None:
+        self._body = body.encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> "_Response":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
+def _review_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    review_path = tmp_path / "review.json"
+    monkeypatch.setenv("SAYAGAKI_URL", "http://example.invalid")
+    monkeypatch.setenv("SAYAGAKI_API_TOKEN", "token")
+    monkeypatch.setenv("REVIEW_JSON", str(review_path))
+    monkeypatch.setenv("HEAD_SHA", "deadbeef")
+    monkeypatch.setenv("BASE_REF", "main")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "DataKnifeAI/sayagaki")
+    monkeypatch.setenv("GITHUB_HEAD_REF", "cursor/example")
+    monkeypatch.setenv("PR_NUMBER", "5")
+    monkeypatch.setattr(
+        "sayagaki.github_ci._git",
+        lambda *args: "deadbeef" if args[:2] == ("rev-parse", "HEAD") else "diff --git",
+    )
+    return review_path
+
+
+def test_github_review_request_changes_does_not_fail_the_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    review_path = _review_env(tmp_path, monkeypatch)
+    payload = {
+        "verdict": "request_changes",
+        "summary": "1 blocking finding.",
+        "head_sha": "deadbeef",
+        "findings": [{"blocking": True, "title": "bug"}],
+    }
+
+    def fake_urlopen(request, timeout=180):
+        sent = json.loads(request.data.decode("utf-8"))
+        assert sent["pull_request"] == "5"
+        return _Response(json.dumps(payload))
+
+    monkeypatch.setattr("sayagaki.github_ci.urllib.request.urlopen", fake_urlopen)
+    assert github_review() == 0
+    assert json.loads(review_path.read_text(encoding="utf-8"))["verdict"] == "request_changes"
+
+
+def test_github_review_spend_cap_writes_a_skipped_comment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    review_path = _review_env(tmp_path, monkeypatch)
+
+    def fake_urlopen(request, timeout=180):
+        raise urllib.error.HTTPError(
+            request.full_url,
+            429,
+            "Too Many Requests",
+            hdrs={},
+            fp=io.BytesIO(
+                b'{"error": "4 model reviews for pr:5 in the last hour, cap 4"}'
+            ),
+        )
+
+    monkeypatch.setattr("sayagaki.github_ci.urllib.request.urlopen", fake_urlopen)
+    assert github_review() == 0
+    data = json.loads(review_path.read_text(encoding="utf-8"))
+    assert data["verdict"] == "skipped"
+    assert "cap 4" in data["summary"]
+
+
+def test_github_review_bad_response_fails_the_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    review_path = _review_env(tmp_path, monkeypatch)
+
+    def fake_urlopen(request, timeout=180):
+        return _Response(json.dumps({"verdict": "error", "summary": "lost write"}))
+
+    monkeypatch.setattr("sayagaki.github_ci.urllib.request.urlopen", fake_urlopen)
+    assert github_review() == 1
+    assert review_path.is_file()
 
 
 def test_github_review_rejects_mismatched_checkout(

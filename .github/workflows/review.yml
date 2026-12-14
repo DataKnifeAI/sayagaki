@@ -32,7 +32,8 @@ jobs:
   # can be replaced by a later APPROVE.
   publish-dispatch:
     needs: review
-    # request_changes fails the review job with exit 2 after the appraisal is stored.
+    # Older publishers exit 2 on request_changes after the appraisal is stored.
+    # Publish that replay too. A current publisher exits 0 and still posts the review.
     if: always() && github.event_name == 'workflow_dispatch' && needs.review.result != 'cancelled' && needs.review.result != 'skipped'
     runs-on: ${{ vars.SAYAGAKI_RUNNER || 'dkai-nprd' }}
     steps:
@@ -79,5 +80,6 @@ jobs:
           REVIEW_JSON: ${{ runner.temp }}/sayagaki-review.json
         run: sayagaki github-publish
       - name: Fail the job on review failure
-        if: steps.replay.outputs.exit_code != '0'
+        # Exit 2 is a published request-changes appraisal. Merge stays gated by that review.
+        if: steps.replay.outputs.exit_code != '0' && steps.replay.outputs.exit_code != '2'
         run: exit ${{ steps.replay.outputs.exit_code }}

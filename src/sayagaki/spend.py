@@ -1,7 +1,8 @@
 """Review spend caps, counted from a ledger so a restart does not reset them.
 
 The shape follows Inferge's hourly act fuse and Pulseblade's pilot budget:
-a rolling hour cap for every model review, and a rolling day cap per repository.
+a rolling hour cap for every model review, and a rolling hour cap per pull request.
+A per-repository day cap stays available and is off when the limit is 0.
 """
 
 from __future__ import annotations
@@ -49,6 +50,8 @@ def admit_review(
     hour_limit: int,
     day_limit: int,
     channel: str = "github",
+    pr_key: str = "",
+    pr_hour_limit: int = 0,
     now: datetime | None = None,
 ) -> str | None:
     """Check spend caps and record the charge under one ledger lock."""
@@ -59,6 +62,8 @@ def admit_review(
             hour_limit=hour_limit,
             day_limit=day_limit,
             channel=channel,
+            pr_key=pr_key,
+            pr_hour_limit=pr_hour_limit,
             now=now,
         )
         if blocked:
@@ -68,6 +73,7 @@ def admit_review(
             repository=repository,
             head_sha=head_sha,
             channel=channel,
+            pr_key=pr_key,
             now=now,
         )
         return None
@@ -111,6 +117,8 @@ def spend_blocked(
     hour_limit: int,
     day_limit: int,
     channel: str = "github",
+    pr_key: str = "",
+    pr_hour_limit: int = 0,
     now: datetime | None = None,
 ) -> str | None:
     stamp = _now(now)
@@ -119,12 +127,21 @@ def spend_blocked(
     day_cutoff = stamp - timedelta(hours=24)
     hour_used = 0
     day_used = 0
+    pr_hour_used = 0
     for item in entries:
         created = _parse(str(item.get("at") or ""))
         if created is None:
             continue
         if created >= hour_cutoff and _channel(item) == channel:
             hour_used += 1
+        if (
+            pr_key
+            and created >= hour_cutoff
+            and _channel(item) == channel
+            and str(item.get("repository") or "") == repository
+            and str(item.get("pr_key") or "") == pr_key
+        ):
+            pr_hour_used += 1
         if (
             created >= day_cutoff
             and _channel(item) == channel
@@ -135,9 +152,14 @@ def spend_blocked(
         return "max_reviews_per_hour=0 (model review disabled)"
     if hour_used >= hour_limit:
         return f"{hour_used} model reviews in the last hour, cap {hour_limit}"
-    if day_limit <= 0:
-        return "max_reviews_per_repo_per_day=0 (model review disabled)"
-    if day_used >= day_limit:
+    if pr_key and pr_hour_limit <= 0:
+        return "max_reviews_per_pr_per_hour=0 (model review disabled)"
+    if pr_key and pr_hour_used >= pr_hour_limit:
+        return (
+            f"{pr_hour_used} model reviews for {repository} {pr_key} "
+            f"in the last hour, cap {pr_hour_limit}"
+        )
+    if day_limit > 0 and day_used >= day_limit:
         return (
             f"{day_used} model reviews for {repository} in the last day, cap {day_limit}"
         )
@@ -150,6 +172,7 @@ def record_review(
     repository: str,
     head_sha: str,
     channel: str = "github",
+    pr_key: str = "",
     now: datetime | None = None,
 ) -> None:
     stamp = _now(now)
@@ -166,6 +189,7 @@ def record_review(
             "repository": repository,
             "head_sha": head_sha,
             "channel": channel,
+            "pr_key": pr_key,
         }
     )
     save_ledger(path, kept)
