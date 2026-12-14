@@ -258,36 +258,8 @@ deploy:
           echo "copy pod ${_pod} already exists; refusing to reuse a prior copy"
           return 1
         fi
-        {
-          echo "apiVersion: v1"
-          echo "kind: Pod"
-          echo "metadata:"
-          echo "  name: ${_pod}"
-          echo "  namespace: ${REVIEW_NAMESPACE}"
-          echo "spec:"
-          echo "  restartPolicy: Never"
-          echo "  imagePullSecrets:"
-          echo "    - name: harbor-registry-secret"
-          echo "  containers:"
-          echo "    - name: copy"
-          echo "      image: ${_image}"
-          echo "      imagePullPolicy: IfNotPresent"
-          echo "      command: [\"sh\", \"-c\", \"cp -a --no-preserve=timestamps /from/. /to/\"]"
-          echo "      volumeMounts:"
-          echo "        - name: from"
-          echo "          mountPath: /from"
-          echo "          readOnly: true"
-          echo "        - name: to"
-          echo "          mountPath: /to"
-          echo "  volumes:"
-          echo "    - name: from"
-          echo "      persistentVolumeClaim:"
-          echo "        claimName: ${REVIEW_NAME}-data"
-          echo "        readOnly: true"
-          echo "    - name: to"
-          echo "      persistentVolumeClaim:"
-          echo "        claimName: ${REVIEW_NAME}-data-rwx"
-        } | kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" create -f -
+        python3 config/ci/emit_copy_pod.py "$_pod" "$REVIEW_NAMESPACE" "$_image" "$REVIEW_NAME" \
+          | kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" create -f -
         _deadline=$(( $(date +%s) + 120 ))
         while true; do
           _phase="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get "pod/${_pod}" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
