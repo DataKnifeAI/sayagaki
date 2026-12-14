@@ -87,6 +87,70 @@ def test_empty_model_content_is_a_failed_call(
     assert call.ok is False
 
 
+def test_truncated_finish_reason_is_a_failed_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = HttpChatClient(_settings(tmp_path))
+
+    def fake_post(url, headers, payload):
+        assert payload["max_tokens"] == 4096
+        return _FakeResponse(
+            {
+                "choices": [
+                    {
+                        "finish_reason": "length",
+                        "message": {"content": '{"findings":[{"title":"cut'},
+                    }
+                ],
+                "usage": {},
+            }
+        )
+
+    monkeypatch.setattr(client, "_post", fake_post)
+    parsed, call = client.complete(role="scout_a", model="scout-a", system="s", user="u")
+    assert parsed == {}
+    assert call.ok is False
+    assert "truncated" in call.error
+
+
+def test_reasoning_budget_exhaustion_retries_without_reasoning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = HttpChatClient(_settings(tmp_path))
+    seen: list[dict] = []
+
+    def fake_post(url, headers, payload):
+        seen.append(dict(payload))
+        if payload.get("reasoning_effort") != "none":
+            return _FakeResponse(
+                {
+                    "choices": [
+                        {"finish_reason": "length", "message": {"content": None}}
+                    ],
+                    "usage": {},
+                }
+            )
+        return _FakeResponse(
+            {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": '{"findings":[]}'},
+                    }
+                ],
+                "usage": {},
+            }
+        )
+
+    monkeypatch.setattr(client, "_post", fake_post)
+    parsed, call = client.complete(role="scout_b", model="scout-b", system="s", user="u")
+    assert call.ok is True
+    assert parsed == {"findings": []}
+    assert len(seen) == 2
+    assert seen[1]["reasoning_effort"] == "none"
+    assert seen[1]["response_format"] == {"type": "json_object"}
+
+
 def test_empty_findings_object_is_a_valid_reply(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
