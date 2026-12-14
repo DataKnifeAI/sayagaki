@@ -306,8 +306,11 @@ deploy:
         _selector="$2"
         _deadline=$(( $(date +%s) + 120 ))
         while true; do
-          _left="$(kubectl --context "$KUBE_CONTEXT" -n "$_ns" get pod -l "$_selector" --no-headers 2>/dev/null | wc -l | tr -d ' ')"
-          if [ "${_left:-0}" = "0" ]; then
+          if ! _out="$(kubectl --context "$KUBE_CONTEXT" -n "$_ns" get pod -l "$_selector" --no-headers)"; then
+            echo "failed to list pods in $_ns matching $_selector"
+            return 1
+          fi
+          if [ -z "$_out" ]; then
             return 0
           fi
           if [ "$(date +%s)" -ge "$_deadline" ]; then
@@ -379,7 +382,11 @@ deploy:
         wait_pods_gone "$NAMESPACE" "app.kubernetes.io/name=sayagaki-operator"
         kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" scale "deployment/${REVIEW_NAME}" --replicas=0
         wait_pods_gone "$REVIEW_NAMESPACE" "app.kubernetes.io/instance=${REVIEW_NAME}"
-        copy_review_volume "${REVIEW_NAME}-volume-copy-${CI_PIPELINE_ID:-0}-${CI_JOB_ID:-0}" "$_image"
+        if [ -z "$_image" ]; then
+          echo "no ${REVIEW_NAME} deployment image; cannot copy the review volume"
+          exit 1
+        fi
+        copy_review_volume "${REVIEW_NAME}-volume-copy-${CI_PIPELINE_ID:-0}-${CI_JOB_ID:-0}" "$_image" || exit 1
         kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" annotate "pvc/${REVIEW_NAME}-data-rwx" \
           sayagaki.dataknife.ai/volume-migrated=true --overwrite
         trap - EXIT
