@@ -1,0 +1,73 @@
+# Authentik proxy outpost for nprd Sayagaki.
+# Create the Outpost in Authentik (type proxy, provider Sayagaki), put its API
+# token in Secret sayagaki-authentik-outpost (keys token, host), then apply.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: authentik-outpost
+  namespace: sayagaki
+  labels:
+    app.kubernetes.io/name: authentik-outpost
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: authentik-outpost
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: authentik-outpost
+    spec:
+      containers:
+        - name: proxy
+          image: ghcr.io/goauthentik/proxy:2026.8.3
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: AUTHENTIK_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: sayagaki-authentik-outpost
+                  key: host
+            - name: AUTHENTIK_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: sayagaki-authentik-outpost
+                  key: token
+            - name: AUTHENTIK_INSECURE
+              value: "false"
+          ports:
+            - name: http
+              containerPort: 9000
+            - name: https
+              containerPort: 9443
+          readinessProbe:
+            httpGet:
+              path: /outpost.goauthentik.io/ping
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /outpost.goauthentik.io/ping
+              port: http
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: authentik-outpost
+  namespace: sayagaki
+  labels:
+    app.kubernetes.io/name: authentik-outpost
+spec:
+  selector:
+    app.kubernetes.io/name: authentik-outpost
+  ports:
+    - name: http
+      port: 9000
+      targetPort: http

@@ -535,8 +535,9 @@ async fn ensure_deployment(
 }
 
 fn authentik_forward_auth_address() -> &'static str {
-    // nprd has no authentik-server. Authentik lives on prd-apps.
-    "https://auth.dataknife.net/outpost.goauthentik.io/auth/traefik"
+    // nprd has no authentik-server. A proxy outpost in this namespace
+    // talks to https://auth.dataknife.net; Traefik ForwardAuth stays in-cluster.
+    "http://authentik-outpost.sayagaki.svc.cluster.local:9000/outpost.goauthentik.io/auth/traefik"
 }
 
 fn auth_env(obj: &Sayagaki) -> Vec<EnvVar> {
@@ -899,20 +900,24 @@ mod tests {
     }
 
     #[test]
-    fn nprd_forward_auth_uses_public_authentik() {
+    fn nprd_forward_auth_uses_local_outpost() {
         assert_eq!(
             authentik_forward_auth_address(),
-            "https://auth.dataknife.net/outpost.goauthentik.io/auth/traefik"
+            "http://authentik-outpost.sayagaki.svc.cluster.local:9000/outpost.goauthentik.io/auth/traefik"
         );
     }
 
     #[test]
-    fn outpost_sample_talks_https_to_authentik() {
+    fn outpost_sample_uses_in_cluster_outpost() {
         let yaml = include_str!("../../../docs/authentik-forward-auth.yaml");
         assert!(yaml.contains(authentik_forward_auth_address()));
         assert!(
-            yaml.contains("scheme: https"),
-            "outpost backend must use Traefik scheme https, not a plaintext HTTPRoute"
+            yaml.contains("ingressClassName: traefik"),
+            "nprd Traefik only watches IngressRoutes with ingressClassName traefik"
+        );
+        assert!(
+            !yaml.contains("externalName: auth.dataknife.net"),
+            "public Authentik Host is auth.dataknife.net, so the outpost 404s there"
         );
         assert!(
             !yaml.contains("kind: HTTPRoute"),

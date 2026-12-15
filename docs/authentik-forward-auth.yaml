@@ -1,16 +1,15 @@
 # Sample Traefik ForwardAuth for Sayagaki SSO (Authentik).
 # Login status and /v1/review stay on bearer/basic. Attach this only to GET /v1/auth/sso.
-# Companion: docs/AUTH.md.
+# Companion: docs/AUTH.md, docs/authentik-outpost.yaml.
 #
-# nprd-apps has no authentik-server. ForwardAuth must call the public IdP
-# (https://auth.dataknife.net), not authentik-server.authentik.svc.cluster.local.
-# Create an Authentik Proxy provider with external host sayagaki.dataknife.net
-# and put the provider cookie/JWT key in Secret sayagaki-authentik (key jwt)
-# before applying this file.
+# nprd-apps has no authentik-server. Deploy the proxy outpost in this namespace
+# (docs/authentik-outpost.yaml) and ForwardAuth to that Service. Public
+# https://auth.dataknife.net/outpost.goauthentik.io/auth/traefik 404s because
+# the outpost looks up the provider by Host (the app, not the IdP).
 #
-# Do not use HTTPRoute for /outpost.goauthentik.io — Gateway backends are
-# plaintext HTTP. Traefik IngressRoute scheme https + ServersTransport is
-# required for auth.dataknife.net.
+# nprd Traefik sets providers.kubernetescrd.ingressClass=traefik, so IngressRoute
+# must set spec.ingressClassName. Do not use Gateway HTTPRoute — those backends
+# are plaintext HTTP.
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
@@ -20,7 +19,7 @@ metadata:
     app.kubernetes.io/name: sayagaki
 spec:
   forwardAuth:
-    address: https://auth.dataknife.net/outpost.goauthentik.io/auth/traefik
+    address: http://authentik-outpost.sayagaki.svc.cluster.local:9000/outpost.goauthentik.io/auth/traefik
     trustForwardHeader: true
     authResponseHeaders:
       - X-authentik-username
@@ -36,32 +35,6 @@ spec:
       - X-authentik-meta-version
 ---
 apiVersion: traefik.io/v1alpha1
-kind: ServersTransport
-metadata:
-  name: authentik-https
-  namespace: sayagaki
-  labels:
-    app.kubernetes.io/name: sayagaki
-spec:
-  serverName: auth.dataknife.net
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: authentik-outpost
-  namespace: sayagaki
-  labels:
-    app.kubernetes.io/name: sayagaki
-spec:
-  type: ExternalName
-  externalName: auth.dataknife.net
-  ports:
-    - name: https
-      port: 443
-      protocol: TCP
-      targetPort: 443
----
-apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
   name: sayagaki-sso
@@ -69,18 +42,20 @@ metadata:
   labels:
     app.kubernetes.io/name: sayagaki
 spec:
+  ingressClassName: traefik
   entryPoints:
     - websecure
   routes:
     - match: Host(`sayagaki.dataknife.net`) && PathPrefix(`/outpost.goauthentik.io`)
       kind: Rule
+      priority: 1000
       services:
         - name: authentik-outpost
-          port: 443
-          scheme: https
-          serversTransport: authentik-https
+          port: 9000
+          scheme: http
     - match: Host(`sayagaki.dataknife.net`) && Path(`/v1/auth/sso`)
       kind: Rule
+      priority: 1000
       middlewares:
         - name: authentik-sayagaki
       services:
