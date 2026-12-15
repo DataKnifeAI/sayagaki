@@ -17,15 +17,17 @@ permissions:
 
 jobs:
   review:
-    uses: DataKnifeAI/github-workflows/.github/workflows/reusable-sayagaki-review.yml@2071bc5e53ba6593f24b8c0d405645184b68149a
+    uses: DataKnifeAI/github-workflows/.github/workflows/reusable-sayagaki-review.yml@2dfd37bbadef8383aa4b8e1548fdb766a35b4426
     secrets:
       SAYAGAKI_API_TOKEN: ${{ secrets.SAYAGAKI_API_TOKEN }}
+      SAYAGAKI_GH_APP_PRIVATE_KEY: ${{ secrets.SAYAGAKI_GH_APP_PRIVATE_KEY }}
     with:
       runner: ${{ vars.SAYAGAKI_RUNNER || 'dkai-nprd' }}
       # Reusable workflow SHA must be on a live github-workflows ref.
-      # d7332a8 lived only on deleted feat/sayagaki-review; Actions failed in 0s.
-      # Publisher on main returns 0 after a published request_changes.
-      sayagaki_ref: 97c368455ac365e8b3e0f4e207aff55b0379fac7
+      # 2dfd37b is github-workflows main after dkai-sayagaki publish (#10).
+      # Publisher on main returns 0 after a published request_changes and
+      # after GraphQL resolve FORBIDDEN.
+      sayagaki_ref: 90d8ffc49c8cf92f1f3b3007439e41496a94672e
       again: ${{ github.event_name == 'workflow_dispatch' && inputs.again }}
       review_drafts: ${{ vars.SAYAGAKI_REVIEW_DRAFTS == 'true' }}
 
@@ -72,10 +74,18 @@ jobs:
         run: >-
           bash -c 'set +e; sayagaki github-review --replay; code=$?;
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"; exit "$code"'
+      - name: Mint the org GitHub App token
+        if: vars.SAYAGAKI_GH_APP_ID != ''
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.SAYAGAKI_GH_APP_ID }}
+          private-key: ${{ secrets.SAYAGAKI_GH_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
       - name: Submit the pull request review
         if: steps.replay.outputs.exit_code == '0' || steps.replay.outputs.exit_code == '2'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
           APPROVE: "true"
           HEAD_SHA: ${{ github.sha }}
           PR_HEAD_SHA: ${{ github.sha }}
