@@ -8,15 +8,6 @@ import os
 import sys
 from pathlib import Path
 
-from sayagaki.config import load_settings
-from sayagaki.diff import GitError, collect_diff, find_repo
-from sayagaki.gates import has_verify_target
-from sayagaki.llm import HttpChatClient
-from sayagaki.report import render_json, render_markdown
-from sayagaki.review import RoundLimit, run_review
-from sayagaki.spend import SpendLimit
-from sayagaki.store import coverage_checkpoint, load_state
-
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sayagaki", description="The written appraisal.")
@@ -105,6 +96,15 @@ def main(argv: list[str] | None = None) -> int:
         return serve_mcp()
     if args.command == "token":
         return _token_command(args)
+    from sayagaki.config import load_settings
+    from sayagaki.diff import GitError, collect_diff, find_repo
+    from sayagaki.gates import has_verify_target
+    from sayagaki.llm import HttpChatClient
+    from sayagaki.report import render_json, render_markdown
+    from sayagaki.review import RoundLimit, run_review
+    from sayagaki.spend import SpendLimit
+    from sayagaki.store import coverage_checkpoint, load_state
+
     try:
         repo = find_repo(Path(args.repo).resolve())
     except GitError as exc:

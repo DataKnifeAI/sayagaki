@@ -61,6 +61,54 @@ def test_github_install_starts_without_package_dependencies() -> None:
     assert "dotenv" not in completed.stderr
 
 
+def test_github_review_help_runs_without_package_dependencies() -> None:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT / "src")
+    completed = subprocess.run(
+        [sys.executable, "-S", "-P", "-m", "sayagaki", "github-review", "--help"],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert completed.returncode == 0
+    assert "dotenv" not in completed.stderr
+    assert "httpx" not in completed.stderr
+    assert "github-review" in completed.stdout
+
+
+def test_github_command_help_runs_without_package_dependencies() -> None:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT / "src")
+    completed = subprocess.run(
+        [sys.executable, "-S", "-P", "-m", "sayagaki", "github-command", "--help"],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert completed.returncode == 0
+    assert "dotenv" not in completed.stderr
+    assert "httpx" not in completed.stderr
+
+
+def test_github_check_config_runs_without_package_dependencies() -> None:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT / "src")
+    env["SAYAGAKI_URL"] = "http://example.invalid"
+    env["SAYAGAKI_API_TOKEN"] = "token"
+    completed = subprocess.run(
+        [sys.executable, "-S", "-P", "-m", "sayagaki", "github-check-config"],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert completed.returncode == 0
+    assert "dotenv" not in completed.stderr
+    assert "httpx" not in completed.stderr
+
+
 def test_sayagaki_review_caller_points_at_github_workflows() -> None:
     text = (ROOT / ".github/workflows/review.yml").read_text(encoding="utf-8")
     assert "DataKnifeAI/github-workflows/.github/workflows/reusable-sayagaki-review.yml" in text
@@ -103,14 +151,16 @@ def test_composite_action_invokes_package_cli_only() -> None:
     assert "python3 - <<" not in text
     assert "python - <<" not in text
     assert "curl " not in text
+    assert "actions/setup-python" not in text
+    assert "github-install" not in text
+    assert "pip install" not in text
     for sub in (
-        "github-install",
         "github-check-config",
         "github-review",
         "github-publish",
         "github-command",
     ):
-        assert sub in text
+        assert f"python3 -P -m sayagaki {sub}" in text
     assert "github.event_name != 'issue_comment'" in text
     assert "sayagaki" in text
     assert "github.event.repository.default_branch" not in text
@@ -232,6 +282,23 @@ def test_github_review_bad_response_fails_the_job(
     monkeypatch.setattr("sayagaki.github_ci.urllib.request.urlopen", fake_urlopen)
     assert github_review() == 1
     assert review_path.is_file()
+
+
+def test_github_review_timeout_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    review_path = _review_env(tmp_path, monkeypatch)
+    seen: dict[str, object] = {}
+
+    def fake_urlopen(request, timeout=180):
+        seen["timeout"] = timeout
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr("sayagaki.github_ci.urllib.request.urlopen", fake_urlopen)
+    assert github_review() == 1
+    assert seen["timeout"] == 300
+    assert "timed out" in capsys.readouterr().out.lower()
+    assert not review_path.exists() or review_path.stat().st_size == 0
 
 
 def test_github_review_rejects_mismatched_checkout(

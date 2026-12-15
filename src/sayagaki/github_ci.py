@@ -136,7 +136,7 @@ def github_review(*, replay: bool = False) -> int:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=180) as response:
+        with urllib.request.urlopen(request, timeout=300) as response:
             body = response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
@@ -164,6 +164,16 @@ def github_review(*, replay: bool = False) -> int:
             return 1
         review_path.write_text(body, encoding="utf-8")
         print(body)
+        return 1
+    except TimeoutError:
+        print("Hosted review timed out after 300s.")
+        return 1
+    except urllib.error.URLError as exc:
+        reason = exc.reason if isinstance(exc.reason, BaseException) else exc
+        if isinstance(reason, TimeoutError) or "timed out" in str(exc).lower():
+            print("Hosted review timed out after 300s.")
+            return 1
+        print(str(exc))
         return 1
 
     data = json.loads(body)
