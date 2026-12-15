@@ -427,6 +427,103 @@ def test_github_publish_posts_threads_and_resolves_stale(
     assert resolved[0]["variables"]["id"] == "THREAD_OLD"
 
 
+def test_github_publish_keeps_approve_when_thread_resolve_is_forbidden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "review.json"
+    path.write_text(
+        """{
+          "verdict": "comment",
+          "summary": "No blocking findings.",
+          "head_sha": "deadbeef",
+          "findings": []
+        }""",
+        encoding="utf-8",
+    )
+    calls: list[tuple[str, str, dict | None]] = []
+
+    class FakeResponse:
+        def __init__(self, payload: object) -> None:
+            self._payload = json.dumps(payload).encode("utf-8")
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def fake_urlopen(request, timeout=60):
+        url = request.full_url
+        payload = json.loads(request.data.decode("utf-8")) if request.data else None
+        calls.append((request.get_method(), url, payload))
+        if url.endswith("/files?per_page=100&page=1"):
+            return FakeResponse([])
+        if url.endswith("/graphql") and payload and "reviewThreads" in payload["query"]:
+            return FakeResponse(
+                {
+                    "data": {
+                        "repository": {
+                            "pullRequest": {
+                                "reviewThreads": {
+                                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                    "nodes": [
+                                        {
+                                            "id": "THREAD_OLD",
+                                            "isResolved": False,
+                                            "comments": {
+                                                "nodes": [
+                                                    {
+                                                        "author": {"login": "github-actions"},
+                                                        "body": "old\\n<!-- sayagaki:fp-old -->\\n",
+                                                    }
+                                                ]
+                                            },
+                                        }
+                                    ],
+                                }
+                            }
+                        }
+                    }
+                }
+            )
+        if url.endswith("/reviews"):
+            return FakeResponse({"id": 1})
+        if url.endswith("/graphql"):
+            return FakeResponse(
+                {
+                    "errors": [
+                        {
+                            "type": "FORBIDDEN",
+                            "message": "Resource not accessible by integration",
+                        }
+                    ]
+                }
+            )
+        raise AssertionError(url)
+
+    monkeypatch.setenv("REVIEW_JSON", str(path))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "DataKnifeAI/sayagaki")
+    monkeypatch.setenv("GH_TOKEN", "token")
+    monkeypatch.setenv("PR_NUMBER", "13")
+    monkeypatch.setenv("PR_HEAD_SHA", "deadbeef")
+    monkeypatch.setattr("sayagaki.github_ci.urllib.request.urlopen", fake_urlopen)
+    assert github_publish() == 0
+    review_posts = [item for item in calls if item[1].endswith("/reviews")]
+    posted = review_posts[0][2] or {}
+    assert posted["event"] == "APPROVE"
+    resolved = [
+        item[2]
+        for item in calls
+        if item[1].endswith("/graphql")
+        and item[2]
+        and "resolveReviewThread" in item[2]["query"]
+    ]
+    assert resolved[0]["variables"]["id"] == "THREAD_OLD"
+
+
 def test_github_publish_skips_error_verdict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
