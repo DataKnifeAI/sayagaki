@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -22,6 +23,7 @@ from sayagaki.store import state_lock
 _FILE = "tokens.json"
 _TOKEN_BYTES = 32
 _PREFIX_LEN = 8
+_SESSION_TTL = 8 * 3600
 
 
 @dataclass(frozen=True)
@@ -112,10 +114,33 @@ def has_active_review_tokens(root: Path) -> bool:
     return any(_active_review(item) for item in payload["tokens"])
 
 
+def has_stored_tokens(root: Path) -> bool:
+    path = tokens_path(root)
+    with state_lock(path):
+        payload = _load(path)
+    return bool(payload.get("tokens"))
+
+
+def mint_session(
+    config: AuthConfig, *, name: str, kind: str, ttl_s: int = _SESSION_TTL
+) -> str:
+    secret = (config.bootstrap_token or config.admin_password).strip()
+    if not secret:
+        raise ValueError("session signing key is not configured")
+    exp = int(time.time()) + int(ttl_s)
+    payload = json.dumps({"n": name, "k": kind, "e": exp}, separators=(",", ":"))
+    raw = base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii").rstrip("=")
+    mac = hmac.new(_mac_key(secret), raw.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"sgs.{raw}.{mac}"
+
+
 def authenticate(raw: str, *, path: Path, bootstrap: str = "") -> Principal | None:
     given = raw.strip()
     if not given:
         return None
+    session = _read_session(given, bootstrap)
+    if session is not None:
+        return session
     bootstrap_token = bootstrap.strip()
     if bootstrap_token and hmac.compare_digest(given, bootstrap_token):
         review_ok = not has_active_review_tokens(path)
@@ -131,14 +156,19 @@ def authenticate(raw: str, *, path: Path, bootstrap: str = "") -> Principal | No
         payload = _load(tokens_file)
         hashed = _hash_token(given)
         matched: dict[str, Any] | None = None
+        dirty = False
+        now = _now()
         for item in payload["tokens"]:
             stored = str(item.get("hash") or "")
             if len(stored) != len(hashed):
                 continue
             if hmac.compare_digest(stored, hashed) and not item.get("revoked"):
                 matched = item
-                item["last_used"] = _now()
-        if matched is not None:
+                previous = str(item.get("last_used") or "")
+                if previous[:13] != now[:13]:
+                    item["last_used"] = now
+                    dirty = True
+        if matched is not None and dirty:
             _save(tokens_file, payload)
     if matched is None:
         return None
@@ -157,7 +187,12 @@ def authenticate_http(authorization: str, *, config: AuthConfig) -> Principal | 
     header = authorization.strip()
     kind, _, rest = header.partition(" ")
     if kind.lower() == "bearer":
-        return authenticate(rest.strip(), path=config.tokens_root, bootstrap=config.bootstrap_token)
+        token = rest.strip()
+        secret = (config.bootstrap_token or config.admin_password).strip()
+        session = _read_session(token, secret)
+        if session is not None:
+            return session
+        return authenticate(token, path=config.tokens_root, bootstrap=config.bootstrap_token)
     if kind.lower() == "basic":
         parsed = _parse_basic(rest.strip())
         if parsed is None:
@@ -185,13 +220,17 @@ def login_password(config: AuthConfig, username: str, password: str) -> dict[str
         return None
     if not _const_eq(username.strip(), expect) or not _const_eq(password, config.admin_password):
         return None
-    _, plaintext = create_token(config.tokens_root, name=expect, role="admin", channel="login")
+    try:
+        plaintext = mint_session(config, name=expect, kind="login")
+    except ValueError:
+        return None
     return {
         "username": expect,
         "display_name": expect,
         "role": "admin",
         "kind": "basic",
         "token": plaintext,
+        "expires_in": _SESSION_TTL,
         "note": "Signed in.",
     }
 
@@ -211,13 +250,17 @@ def login_sso(
     if not required or required not in _split_groups(groups):
         return None
     display = display_name.strip() or user
-    _, plaintext = create_token(config.tokens_root, name=user, role="admin", channel="sso")
+    try:
+        plaintext = mint_session(config, name=user, kind="sso")
+    except ValueError:
+        return None
     return {
         "username": user,
         "display_name": display,
         "role": "admin",
         "kind": "authentik",
         "token": plaintext,
+        "expires_in": _SESSION_TTL,
         "note": "Signed in.",
     }
 
@@ -228,8 +271,53 @@ def auth_status(config: AuthConfig) -> dict[str, Any]:
         methods.append("basic")
     if config.authentik:
         methods.append("authentik")
-    required = bool(config.bootstrap_token or config.admin_password)
+    required = bool(
+        config.bootstrap_token
+        or config.admin_password
+        or has_stored_tokens(config.tokens_root)
+    )
     return {"auth_required": required, "methods": methods}
+
+
+def _mac_key(secret: str) -> bytes:
+    return hashlib.sha256(secret.encode("utf-8")).digest()
+
+
+def _read_session(raw: str, secret: str) -> Principal | None:
+    if not secret.strip() or not raw.startswith("sgs."):
+        return None
+    parts = raw.split(".")
+    if len(parts) != 3 or parts[0] != "sgs" or not parts[1] or not parts[2]:
+        return None
+    payload_b64, given_mac = parts[1], parts[2]
+    expect = hmac.new(
+        _mac_key(secret.strip()), payload_b64.encode("ascii"), hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(expect, given_mac):
+        return None
+    pad = "=" * (-len(payload_b64) % 4)
+    try:
+        data = json.loads(base64.urlsafe_b64decode(payload_b64 + pad))
+    except (ValueError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    try:
+        exp = int(data.get("e") or 0)
+    except (TypeError, ValueError):
+        return None
+    if exp < int(time.time()):
+        return None
+    name = str(data.get("n") or "").strip()
+    if not name:
+        return None
+    return Principal(
+        name=name,
+        role="admin",
+        kind="session",
+        can_review=False,
+        can_admin=True,
+    )
 
 
 def _parse_basic(encoded: str) -> tuple[str, str] | None:

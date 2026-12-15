@@ -12,7 +12,7 @@ Hashed caller records live at `$SAYAGAKI_STATE_DIR/tokens.json` on the review vo
 |------|--------|--------|---------------------|
 | Bootstrap | Secret `sayagaki-api-token` → `SAYAGAKI_API_TOKEN` | Yes, until a `review` token exists | Yes |
 | Review token | `sayagaki token create` or `POST /v1/tokens` | Yes | No |
-| Admin session | `POST /v1/auth/login` or `GET /v1/auth/sso` | No | Yes |
+| Admin session | `POST /v1/auth/login` or `GET /v1/auth/sso` | No | Yes (HMAC session, 8h) |
 | HTTP Basic | `SAYAGAKI_ADMIN_USER` / `SAYAGAKI_ADMIN_PASSWORD` | Same as bootstrap | Yes |
 
 Mint on the volume:

@@ -25,14 +25,7 @@ def _settings(tmp_path: Path) -> Settings:
 
 
 def _auth(tmp_path: Path) -> AuthConfig:
-    return AuthConfig(
-        bootstrap_token="root-token",
-        admin_user="admin",
-        admin_password="admin-secret",
-        tokens_root=tmp_path,
-        authentik=True,
-        authentik_group="sayagaki-admin",
-    )
+    return AuthConfig("root-token", "admin", "admin-secret", tmp_path, True, "sayagaki-admin")
 
 
 def _start(tmp_path: Path) -> tuple[ThreadingHTTPServer, HTTPConnection]:
@@ -113,7 +106,7 @@ def test_sso_html_callback_stores_session(tmp_path: Path) -> None:
         assert status == 200
         assert "text/html" in content_type
         assert "sayagaki.token" in body
-        assert "sgk_" in body
+        assert "sgs." in body
         assert "/admin" in body
     finally:
         conn.close()

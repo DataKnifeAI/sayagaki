@@ -35,12 +35,7 @@ def _auth(
     authentik_group: str = "sayagaki-admin",
 ) -> AuthConfig:
     return AuthConfig(
-        bootstrap_token=bootstrap,
-        admin_user="admin",
-        admin_password=password,
-        tokens_root=tmp_path,
-        authentik=authentik,
-        authentik_group=authentik_group,
+        bootstrap, "admin", password, tmp_path, authentik, authentik_group
     )
 
 
@@ -160,8 +155,11 @@ def test_basic_auth_admin_can_login_and_mint(tmp_path: Path) -> None:
         session = login["token"]
         principal = authenticate(session, path=tmp_path, bootstrap="root-token")
         assert principal is not None
+        assert principal.kind == "session"
         assert principal.can_admin is True
         assert principal.can_review is False
+        stored = tmp_path / "tokens.json"
+        assert not stored.exists() or json.loads(stored.read_text(encoding="utf-8"))["tokens"] == []
         encoded = base64.b64encode(b"admin:admin-secret").decode("ascii")
         status, minted = _json(
             conn,
@@ -208,7 +206,7 @@ def test_authentik_sso_mints_an_admin_session(tmp_path: Path) -> None:
         assert sso["role"] == "admin"
         principal = authenticate(sso["token"], path=tmp_path, bootstrap="root-token")
         assert principal is not None
-        assert principal.kind == "token"
+        assert principal.kind == "session"
         assert principal.can_admin is True
         assert principal.can_review is False
         status, public = _json(conn, "GET", "/v1/auth/status")
@@ -344,12 +342,7 @@ def test_minted_token_reviews_without_bootstrap_env(tmp_path: Path) -> None:
     _, plaintext = create_token(tmp_path, name="github-org")
     server, conn = _start(
         tmp_path,
-        AuthConfig(
-            bootstrap_token="",
-            admin_user="admin",
-            admin_password="",
-            tokens_root=tmp_path,
-        ),
+        AuthConfig("", "admin", "", tmp_path),
     )
     try:
         status, payload = _json(
@@ -361,6 +354,14 @@ def test_minted_token_reviews_without_bootstrap_env(tmp_path: Path) -> None:
         )
         assert status == 200
         assert payload["verdict"]
+        status, denied = _json(
+            conn,
+            "POST",
+            "/v1/review",
+            body=_review_body(),
+            headers={"Authorization": "Bearer not-a-token"},
+        )
+        assert status == 401
     finally:
         conn.close()
         server.shutdown()

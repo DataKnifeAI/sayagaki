@@ -235,20 +235,25 @@
     };
     document.getElementById("mint").onsubmit = async (event) => {
       event.preventDefault();
-      const data = new FormData(event.target);
-      const created = await api("/v1/tokens", {
-        method: "POST",
-        body: JSON.stringify({
-          name: data.get("name"),
-          role: data.get("role"),
-          channel: data.get("channel"),
-        }),
-      });
-      onceEl.classList.remove("hidden");
-      onceEl.innerHTML = "Copy now: <code></code>";
-      onceEl.querySelector("code").textContent = created.token;
-      event.target.reset();
-      await refresh();
+      try {
+        const data = new FormData(event.target);
+        const created = await api("/v1/tokens", {
+          method: "POST",
+          body: JSON.stringify({
+            name: data.get("name"),
+            role: data.get("role"),
+            channel: data.get("channel"),
+          }),
+        });
+        onceEl.classList.remove("hidden");
+        onceEl.innerHTML = "Copy now: <code></code>";
+        onceEl.querySelector("code").textContent = created.token;
+        event.target.reset();
+        await refresh();
+      } catch (err) {
+        onceEl.classList.remove("hidden");
+        onceEl.textContent = err.message;
+      }
     };
     signoutEl.onclick = () => {
       localStorage.removeItem(KEY);

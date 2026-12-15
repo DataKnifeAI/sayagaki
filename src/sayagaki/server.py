@@ -23,6 +23,7 @@ from sayagaki.tokens import (
     auth_status,
     authenticate_http,
     create_token,
+    has_stored_tokens,
     list_tokens,
     login_password,
     login_sso,
@@ -238,13 +239,20 @@ def _handler(settings: Settings, state_root: Path, auth: AuthConfig | str):
         def _principal(self) -> Principal | None:
             return authenticate_http(self.headers.get("Authorization", ""), config=auth)
 
+        def _unauthenticated(self) -> None:
+            if (
+                not auth.bootstrap_token
+                and not auth.admin_password
+                and not has_stored_tokens(auth.tokens_root)
+            ):
+                self._send(503, {"error": "SAYAGAKI_API_TOKEN is not configured"})
+                return
+            self._send(401, {"error": "unauthorized"}, challenge=True)
+
         def _require_review(self) -> Principal | None:
             principal = self._principal()
             if principal is None:
-                if not auth.bootstrap_token and not auth.admin_password:
-                    self._send(503, {"error": "SAYAGAKI_API_TOKEN is not configured"})
-                    return None
-                self._send(401, {"error": "unauthorized"}, challenge=True)
+                self._unauthenticated()
                 return None
             if not principal.can_review:
                 self._send(
@@ -262,10 +270,7 @@ def _handler(settings: Settings, state_root: Path, auth: AuthConfig | str):
         def _require_admin(self) -> Principal | None:
             principal = self._principal()
             if principal is None:
-                if not auth.bootstrap_token and not auth.admin_password:
-                    self._send(503, {"error": "SAYAGAKI_API_TOKEN is not configured"})
-                    return None
-                self._send(401, {"error": "unauthorized"}, challenge=True)
+                self._unauthenticated()
                 return None
             if not principal.can_admin:
                 self._send(403, {"error": "admin credentials are required"})

@@ -81,3 +81,17 @@ def test_bootstrap_cannot_review_after_a_review_token_exists(tmp_path: Path) -> 
     assert after is not None
     assert after.can_admin is True
     assert after.can_review is False
+
+
+def test_login_session_expires_and_is_not_stored(tmp_path: Path) -> None:
+    from sayagaki.tokens import AuthConfig, mint_session
+
+    auth = AuthConfig("root-token", "admin", "admin-secret", tmp_path)
+    expired = mint_session(auth, name="admin", kind="login", ttl_s=-1)
+    assert authenticate(expired, path=tmp_path, bootstrap="root-token") is None
+    live = mint_session(auth, name="admin", kind="login")
+    principal = authenticate(live, path=tmp_path, bootstrap="root-token")
+    assert principal is not None
+    assert principal.kind == "session"
+    assert principal.can_admin is True
+    assert not (tmp_path / "tokens.json").exists()
