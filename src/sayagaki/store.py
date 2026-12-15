@@ -227,6 +227,31 @@ def _stored_call_dicts(calls: list[Any] | None) -> list[dict[str, Any]]:
     return stored
 
 
+def dismiss_findings(previous: dict[str, Any], fingerprints: set[str]) -> dict[str, Any]:
+    """Close operator-dismissed fingerprints on the current head.
+
+    Gate findings stay open. The head and round counters do not change.
+    """
+    closed = {str(item) for item in (previous.get("closed") or []) if item}
+    remaining: list[dict[str, Any]] = []
+    for item in previous.get("findings") or []:
+        if not isinstance(item, dict):
+            continue
+        fingerprint = str(item.get("fingerprint") or "").strip()
+        source = str(item.get("source") or "")
+        if fingerprint in fingerprints and source != "gate":
+            closed.add(fingerprint)
+            continue
+        remaining.append(item)
+    stored = dict(previous)
+    stored["closed"] = sorted(closed)
+    stored["findings"] = remaining
+    stored["verdict"] = (
+        "request_changes" if any(item.get("blocking") for item in remaining) else "comment"
+    )
+    return stored
+
+
 def save_review_record(
     path: Path,
     key: str,

@@ -43,6 +43,11 @@ def github_install() -> int:
         check=True,
         stdout=subprocess.DEVNULL,
     )
+    subprocess.run(
+        _python_m("sayagaki", "github-command", "--help"),
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
     require_publisher()
     return 0
 
@@ -131,7 +136,7 @@ def github_review(*, replay: bool = False) -> int:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=180) as response:
+        with urllib.request.urlopen(request, timeout=300) as response:
             body = response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
@@ -159,6 +164,16 @@ def github_review(*, replay: bool = False) -> int:
             return 1
         review_path.write_text(body, encoding="utf-8")
         print(body)
+        return 1
+    except TimeoutError:
+        print("Hosted review timed out after 300s.")
+        return 1
+    except urllib.error.URLError as exc:
+        reason = exc.reason if isinstance(exc.reason, BaseException) else exc
+        if isinstance(reason, TimeoutError) or "timed out" in str(exc).lower():
+            print("Hosted review timed out after 300s.")
+            return 1
+        print(str(exc))
         return 1
 
     data = json.loads(body)
@@ -273,6 +288,118 @@ def github_publish() -> int:
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as err:
             print(str(err))
     return 0
+
+
+def github_command() -> int:
+    """Dismiss stored findings from an @sayagaki comment and republish the review."""
+    require_publisher()
+    event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
+    if not event_path or not Path(event_path).is_file():
+        print("Set GITHUB_EVENT_PATH to a GitHub event payload.")
+        return 1
+    try:
+        event = json.loads(Path(event_path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        print("GitHub event payload is not valid JSON.")
+        return 1
+    if not isinstance(event, dict):
+        print("GitHub event payload is not an object.")
+        return 1
+    from sayagaki.github_command import fingerprints_to_close, parse_review_command
+
+    command = parse_review_command(event)
+    if command is None:
+        print("No Sayagaki command in this comment.")
+        return 0
+    url = os.environ.get("SAYAGAKI_URL", "").strip()
+    token = os.environ.get("SAYAGAKI_API_TOKEN", "").strip()
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    gh_token = os.environ.get("GH_TOKEN", "").strip()
+    if not url or not token:
+        print("Set SAYAGAKI_URL and SAYAGAKI_API_TOKEN before the review job can run.")
+        return 1
+    if not repo or not gh_token:
+        print("Set GITHUB_REPOSITORY and GH_TOKEN before handling a review command.")
+        return 1
+    review_json = os.environ.get("REVIEW_JSON", "").strip()
+    if not review_json:
+        print("Set REVIEW_JSON before handling a review command.")
+        return 1
+    review_path = Path(review_json)
+    headers = _github_headers(gh_token)
+    try:
+        pull = _github_json(
+            f"https://api.github.com/repos/{repo}/pulls/{command.pull_request}",
+            headers,
+        )
+    except urllib.error.HTTPError as exc:
+        print(exc.read().decode("utf-8", errors="replace"))
+        return 1
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
+        print(str(exc))
+        return 1
+    if not isinstance(pull, dict):
+        print("No pull request found for this review command.")
+        return 1
+    head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
+    base = pull.get("base") if isinstance(pull.get("base"), dict) else {}
+    head_sha = str(head.get("sha") or "").strip() or _pr_head_sha()
+    branch = (
+        str(head.get("ref") or "").strip()
+        or os.environ.get("GITHUB_HEAD_REF", "").strip()
+        or "HEAD"
+    )
+    base_ref = (
+        os.environ.get("BASE_REF", "").strip()
+        or str(base.get("ref") or "").strip()
+        or "main"
+    )
+    os.environ["PR_NUMBER"] = command.pull_request
+    os.environ["PR_HEAD_SHA"] = head_sha
+    os.environ["HEAD_SHA"] = head_sha
+    try:
+        threads = _sayagaki_threads(repo, command.pull_request, headers)
+    except urllib.error.HTTPError as exc:
+        print(exc.read().decode("utf-8", errors="replace"))
+        return 1
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
+        print(str(exc))
+        return 1
+    fingerprints = fingerprints_to_close(command, threads)
+    if command.scope == "thread" and not fingerprints:
+        print("No Sayagaki thread for this reply.")
+        return 0
+    payload: dict[str, Any] = {
+        "repository": repo,
+        "branch": branch,
+        "base_ref": f"origin/{base_ref.removeprefix('origin/')}",
+        "head_sha": head_sha or "unknown",
+        "fingerprints": sorted(fingerprints),
+        "dismiss_all": command.action == "approve" or command.scope == "all",
+        "pull_request": command.pull_request,
+        "json": True,
+    }
+    request = urllib.request.Request(
+        url.rstrip("/") + "/v1/command",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response:
+            body = response.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        print(exc.read().decode("utf-8", errors="replace"))
+        return 1
+    except (urllib.error.URLError, TimeoutError) as exc:
+        print(str(exc))
+        return 1
+    review_path.write_text(body, encoding="utf-8")
+    print(body)
+    return github_publish()
 
 
 def _event_pull_request_number() -> str:
@@ -482,7 +609,7 @@ def _sayagaki_threads(
                           id
                           isResolved
                           comments(first: 20) {
-                            nodes { body author { login } }
+                            nodes { databaseId body author { login } }
                           }
                         }
                       }
@@ -512,11 +639,20 @@ def _sayagaki_threads(
             key = _thread_key(node)
             if not key:
                 continue
+            comment_ids: list[int] = []
+            for comment in ((node.get("comments") or {}).get("nodes")) or []:
+                if not isinstance(comment, dict):
+                    continue
+                try:
+                    comment_ids.append(int(comment.get("databaseId")))
+                except (TypeError, ValueError):
+                    continue
             threads.append(
                 {
                     "id": node.get("id"),
                     "resolved": bool(node.get("isResolved")),
                     "key": key,
+                    "comment_ids": comment_ids,
                 }
             )
         info = block.get("pageInfo") or {}
@@ -534,7 +670,12 @@ def _thread_key(node: dict[str, Any]) -> str:
         if not isinstance(comment, dict):
             continue
         author = str(((comment.get("author") or {}).get("login")) or "")
-        if author not in {"github-actions", "github-actions[bot]"}:
+        if author not in {
+            "github-actions",
+            "github-actions[bot]",
+            "dkai-sayagaki",
+            "dkai-sayagaki[bot]",
+        }:
             continue
         body = str(comment.get("body") or "")
         start = body.find("<!-- sayagaki:")

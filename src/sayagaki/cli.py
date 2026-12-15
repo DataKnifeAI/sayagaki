@@ -8,15 +8,6 @@ import os
 import sys
 from pathlib import Path
 
-from sayagaki.config import load_settings
-from sayagaki.diff import GitError, collect_diff, find_repo
-from sayagaki.gates import has_verify_target
-from sayagaki.llm import HttpChatClient
-from sayagaki.report import render_json, render_markdown
-from sayagaki.review import RoundLimit, run_review
-from sayagaki.spend import SpendLimit
-from sayagaki.store import coverage_checkpoint, load_state
-
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sayagaki", description="The written appraisal.")
@@ -55,6 +46,10 @@ def _parser() -> argparse.ArgumentParser:
         help="Return the stored appraisal for this head without a new model round",
     )
     sub.add_parser("github-publish", help="Submit the hosted appraisal as a GitHub review")
+    sub.add_parser(
+        "github-command",
+        help="Handle @sayagaki resolve/approve comments on a pull request",
+    )
     sub.add_parser("mcp", help="Serve pre-GitHub review tools over MCP stdio")
 
     token_cmd = sub.add_parser("token", help="Mint, list, or revoke hashed caller tokens")
@@ -91,12 +86,25 @@ def main(argv: list[str] | None = None) -> int:
         from sayagaki.github_ci import github_publish
 
         return github_publish()
+    if args.command == "github-command":
+        from sayagaki.github_ci import github_command
+
+        return github_command()
     if args.command == "mcp":
         from sayagaki.mcp import serve_mcp
 
         return serve_mcp()
     if args.command == "token":
         return _token_command(args)
+    from sayagaki.config import load_settings
+    from sayagaki.diff import GitError, collect_diff, find_repo
+    from sayagaki.gates import has_verify_target
+    from sayagaki.llm import HttpChatClient
+    from sayagaki.report import render_json, render_markdown
+    from sayagaki.review import RoundLimit, run_review
+    from sayagaki.spend import SpendLimit
+    from sayagaki.store import coverage_checkpoint, load_state
+
     try:
         repo = find_repo(Path(args.repo).resolve())
     except GitError as exc:

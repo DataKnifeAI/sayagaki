@@ -3,6 +3,7 @@ from pathlib import Path
 
 from sayagaki.models import Finding
 from sayagaki.store import (
+    dismiss_findings,
     load_state,
     prior_review,
     review_record,
@@ -217,3 +218,58 @@ def test_save_review_record_serializes_overlapping_writers(tmp_path: Path) -> No
     stored = prior_review(load_state(path), key)
     assert stored.get("revision") == 2
     assert stored.get("last_head") in {"bbb", "ccc"}
+
+
+def test_dismiss_findings_closes_model_fingerprints_and_keeps_gates() -> None:
+    previous = {
+        "rounds": 1,
+        "last_head": "aaa",
+        "closed": [],
+        "findings": [
+            {
+                "fingerprint": "fp-pin",
+                "blocking": True,
+                "source": "model",
+                "title": "Mutable pin",
+            },
+            {
+                "fingerprint": "fp-cover",
+                "blocking": True,
+                "source": "gate",
+                "title": "Incomplete scout coverage",
+            },
+            {
+                "fingerprint": "fp-note",
+                "blocking": False,
+                "source": "model",
+                "title": "Name is vague",
+            },
+        ],
+        "verdict": "request_changes",
+        "summary": "2 blocking findings.",
+    }
+    stored = dismiss_findings(previous, {"fp-pin", "fp-cover"})
+    assert stored["closed"] == ["fp-pin"]
+    fps = [item["fingerprint"] for item in stored["findings"]]
+    assert fps == ["fp-cover", "fp-note"]
+    assert stored["verdict"] == "request_changes"
+    assert stored["last_head"] == "aaa"
+    assert stored["rounds"] == 1
+
+    cleared = dismiss_findings(stored, {"fp-cover"})
+    assert cleared["verdict"] == "request_changes"
+    assert [item["fingerprint"] for item in cleared["findings"]] == ["fp-cover", "fp-note"]
+
+    approved = dismiss_findings(stored, {"fp-note"})
+    assert approved["closed"] == ["fp-note", "fp-pin"]
+    assert approved["verdict"] == "request_changes"
+
+    last = dismiss_findings(
+        {
+            **previous,
+            "findings": [previous["findings"][0]],
+        },
+        {"fp-pin"},
+    )
+    assert last["findings"] == []
+    assert last["verdict"] == "comment"
