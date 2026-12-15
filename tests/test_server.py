@@ -5,7 +5,8 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from sayagaki.config import Settings
-from sayagaki.server import _handler, review_request
+from sayagaki.server import _handler, command_request, review_request
+from sayagaki.store import save_state
 
 
 def _settings(tmp_path: Path) -> Settings:
@@ -163,6 +164,102 @@ def test_client_truncated_flag_is_stored(tmp_path: Path, monkeypatch) -> None:
     state = json.loads(state_path.read_text(encoding="utf-8"))
     record = next(iter(state["reviews"].values()))
     assert record["truncated"] is True
+
+
+def test_command_dismisses_stored_model_finding(tmp_path: Path) -> None:
+    slug = tmp_path / "DataKnifeAI-sayagaki"
+    save_state(
+        slug / "state.json",
+        {
+            "reviews": {
+                "topic|origin/main": {
+                    "rounds": 1,
+                    "last_head": "abc123",
+                    "coverage_complete": True,
+                    "snapshot_hash": "deadbeef",
+                    "closed": [],
+                    "findings": [
+                        {
+                            "path": ".github/workflows/review.yml",
+                            "line": 28,
+                            "severity": "major",
+                            "category": "maintainability",
+                            "title": "Mutable pin",
+                            "detail": "uses @main",
+                            "evidence": "uses: ...@main",
+                            "source": "model",
+                            "blocking": True,
+                            "fingerprint": "fp-pin",
+                            "confirmed": True,
+                        }
+                    ],
+                    "verdict": "request_changes",
+                    "summary": "1 blocking finding.",
+                    "revision": 1,
+                    "calls": [],
+                }
+            }
+        },
+    )
+    status, body, content_type = command_request(
+        _settings(tmp_path),
+        tmp_path,
+        {
+            "repository": "DataKnifeAI/sayagaki",
+            "branch": "topic",
+            "base_ref": "origin/main",
+            "head_sha": "abc123",
+            "fingerprints": ["fp-pin"],
+            "json": True,
+        },
+    )
+    assert status == 200
+    assert content_type == "application/json"
+    payload = json.loads(body)
+    assert payload["verdict"] == "comment"
+    assert payload["findings"] == []
+    stored = json.loads((slug / "state.json").read_text(encoding="utf-8"))
+    record = stored["reviews"]["topic|origin/main"]
+    assert record["closed"] == ["fp-pin"]
+    assert record["findings"] == []
+    assert record["last_head"] == "abc123"
+    assert record["rounds"] == 1
+
+
+def test_command_rejects_unknown_head(tmp_path: Path) -> None:
+    slug = tmp_path / "DataKnifeAI-sayagaki"
+    save_state(
+        slug / "state.json",
+        {
+            "reviews": {
+                "topic|origin/main": {
+                    "rounds": 1,
+                    "last_head": "abc123",
+                    "coverage_complete": True,
+                    "findings": [],
+                    "verdict": "comment",
+                    "summary": "Clean.",
+                    "revision": 1,
+                    "calls": [],
+                    "closed": [],
+                }
+            }
+        },
+    )
+    status, body, _content_type = command_request(
+        _settings(tmp_path),
+        tmp_path,
+        {
+            "repository": "DataKnifeAI/sayagaki",
+            "branch": "topic",
+            "base_ref": "origin/main",
+            "head_sha": "other",
+            "fingerprints": ["fp-pin"],
+            "json": True,
+        },
+    )
+    assert status == 404
+    assert "no stored appraisal" in body
 
 
 def test_review_requires_bearer(tmp_path: Path) -> None:

@@ -24,6 +24,14 @@ from sayagaki.llm import HttpChatClient
 from sayagaki.report import render_json, render_markdown
 from sayagaki.review import RoundLimit, replay_stored_review, run_review
 from sayagaki.spend import SpendLimit
+from sayagaki.store import (
+    dismiss_findings,
+    load_state,
+    prior_review,
+    record_revision,
+    review_key,
+    save_review_record,
+)
 from sayagaki.tokens import (
     AuthConfig,
     Principal,
@@ -238,6 +246,17 @@ def _handler(settings: Settings, state_root: Path, auth: AuthConfig | str):
                 body["token"] = plaintext
                 self._send(201, body)
                 return
+            if path == "/v1/command":
+                if self._require_review() is None:
+                    return
+                payload = self._read_json()
+                if payload is None:
+                    return
+                status, body, content_type = command_request(
+                    self._runtime(), state_root, payload
+                )
+                self._send_raw(status, body, content_type)
+                return
             if path != "/v1/review":
                 self._send(404, {"error": "not found"})
                 return
@@ -361,9 +380,63 @@ def _handler(settings: Settings, state_root: Path, auth: AuthConfig | str):
     return Handler
 
 
+def command_request(
+    settings: Settings, state_root: Path, payload: dict
+) -> tuple[int, str, str]:
+    """Dismiss operator-accepted fingerprints and replay the stored appraisal."""
+    repository = str(payload.get("repository") or "local").strip() or "local"
+    branch = str(payload.get("branch") or "HEAD").strip() or "HEAD"
+    base_ref = str(payload.get("base_ref") or "origin/main").strip() or "origin/main"
+    head_sha = str(payload.get("head_sha") or "unknown").strip() or "unknown"
+    slug = _repo_slug(repository)
+    if slug is None:
+        body = json.dumps({"error": "repository identity is not allowed"}) + "\n"
+        return 400, body, "application/json"
+    repo_state = (state_root / slug).resolve()
+    root = state_root.resolve()
+    if root not in repo_state.parents:
+        body = json.dumps({"error": "repository identity is not allowed"}) + "\n"
+        return 400, body, "application/json"
+    scoped = replace(settings, repo=repo_state, state_dir=repo_state)
+    key = review_key(branch, base_ref)
+    previous = prior_review(load_state(scoped.state_path), key)
+    if str(previous.get("last_head") or "") != head_sha:
+        body = json.dumps({"error": "no stored appraisal for this head"}) + "\n"
+        return 404, body, "application/json"
+    fingerprints = {
+        str(item).strip()
+        for item in (payload.get("fingerprints") or [])
+        if str(item).strip()
+    }
+    if payload.get("dismiss_all"):
+        fingerprints = {
+            str(item.get("fingerprint") or "").strip()
+            for item in previous.get("findings") or []
+            if isinstance(item, dict) and str(item.get("fingerprint") or "").strip()
+        }
+    if fingerprints:
+        stored = dismiss_findings(previous, fingerprints)
+        if not save_review_record(
+            scoped.state_path,
+            key,
+            stored,
+            expect_last_head=str(previous.get("last_head") or ""),
+            expect_rounds=int(previous.get("rounds") or 0),
+            expect_revision=record_revision(previous),
+        ):
+            body = json.dumps({"error": "review state changed; retry the command"}) + "\n"
+            return 409, body, "application/json"
+    replay_payload = dict(payload)
+    replay_payload["diff"] = ""
+    replay_payload["replay"] = True
+    replay_payload["json"] = True
+    return review_request(settings, state_root, replay_payload)
+
+
 def replay_request(
     settings: Settings, state_root: Path, params: dict[str, str]
 ) -> tuple[int, str, str]:
+
     payload = {
         "repository": params.get("repository", "local"),
         "branch": params.get("branch", "HEAD"),

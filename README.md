@@ -73,7 +73,7 @@ Effort stays `low` unless a role overrides it. GLM defaults to maximum effort, s
 | `sayagaki review --verify` | Run `make verify` before the models |
 | `sayagaki review --again` | Allow a round after the two-round stop |
 | `sayagaki status` | Show stored rounds and open fingerprints |
-| `sayagaki serve` | Host `POST /v1/review` and the `/admin` token UI |
+| `sayagaki serve` | Host `POST /v1/review`, `POST /v1/command`, and the `/admin` token UI |
 | `sayagaki mcp` | Serve `review_local` and `review_diff` over MCP stdio |
 
 ## Cluster and runners

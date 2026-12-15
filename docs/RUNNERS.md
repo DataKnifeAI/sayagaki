@@ -12,7 +12,7 @@ Review runs through three entry points; they share one engine and appraisal cont
 | **API** | `POST /v1/review` on the cluster Deployment (`sayagaki serve`) | Primary path for pull request automation |
 | **MCP** | `sayagaki mcp` for IDE and agents | Not used in CI |
 
-For development, run `sayagaki review` in the repo you are changing. In CI, workflows in [DataKnifeAI/github-workflows](https://github.com/DataKnifeAI/github-workflows) only check out git, install a **pinned** Sayagaki ref for trusted `github-publish` helpers, set `SAYAGAKI_URL` / `SAYAGAKI_API_TOKEN`, and invoke CLI subcommands (`github-review` → hosted API, `github-publish` → GitHub REST). They do not embed review, diff, or model logic in YAML.
+For development, run `sayagaki review` in the repo you are changing. In CI, workflows in [DataKnifeAI/github-workflows](https://github.com/DataKnifeAI/github-workflows) only check out git, install a **pinned** Sayagaki ref for trusted `github-publish` helpers, set `SAYAGAKI_URL` / `SAYAGAKI_API_TOKEN`, and invoke CLI subcommands (`github-review` → hosted API, `github-publish` → GitHub REST, `github-command` → `@sayagaki resolve` / `@sayagaki approve`). They do not embed review, diff, or model logic in YAML.
 
 **Migration:** Consumer repositories should call `DataKnifeAI/github-workflows` reusable workflows and composite actions—not copies under `sayagaki/.github/workflows` or `sayagaki/.github/actions`. This repository keeps `sayagaki/.github/workflows/review.yml` as a dogfood caller that pins immutable workflow and `sayagaki_ref` SHAs. Callers that still point at removed Sayagaki workflow paths on `main` must repoint or pin an older revision.
 
@@ -68,6 +68,10 @@ Other repositories call the reusable workflow. Include `ready_for_review` so a d
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
 
 jobs:
   review:
@@ -92,6 +96,8 @@ Per-head round limits apply on every event, including `synchronize`. Pass `AGAIN
 The publisher checks that the appraisal `head_sha` matches the event head before submission. It does not retract an older change request if a later run approves the same revision, and delayed jobs can still post out of order. Gate merge on the published review and conversation resolution. A successful review job means the appraisal was produced or deliberately skipped. It does not mean the pull request is approved.
 
 The workflow checks out the pull request head commit (not GitHub's merge ref), posts that diff with `head_sha` set to the same commit, and submits a GitHub review when the `github-review` step succeeds. A `comment` verdict with no blocking findings approves the pull request. That approval is a pull request review, and the verdict name `comment` means there is nothing blocking. `request_changes` submits a request-changes review. The job stays successful so merge is gated by that review, not by the check. A spend-cap skip posts a comment with the cap reason and does not fail the job. Infra failures, a bad hosted response, and a missing appraisal still fail the job. The review body and each finding thread start with the keyword `sayagaki-review` so an automation can match them. The review body also lists cost, models, tokens, latency, round, and head. Each blocking finding is also posted as a review thread so it can be resolved. Findings that cannot sit on a diff line become file comments on the pull request. A later review resolves Sayagaki threads whose findings are gone. If GitHub rejects that resolve mutation, the job still succeeds and the review event stands. An approval from the same reviewer replaces the earlier request-changes review and resolves the remaining Sayagaki threads. Notes stay on the approval and do not block it. Pass `approve: false` to post a plain pull request comment instead of approving. Hosted `verdict: error` appraisals (including store write conflicts) do not run `github-publish`; the job fails without posting a pull request review event. GitHub must allow Actions to approve pull requests, otherwise the approve call is rejected. `workflow_dispatch` reviews the selected branch and then publishes the stored appraisal for the open pull request on that head.
+
+An org member, owner, or collaborator can reply with a whole comment `@sayagaki resolve` or `@sayagaki approve` (or `@dkai-sayagaki`). A thread reply `@sayagaki resolve` dismisses that finding. A top-level `@sayagaki resolve` or `@sayagaki approve` dismisses the open Sayagaki findings on that head. Gate findings stay open. `POST /v1/command` records the dismissals and replays the stored appraisal; `github-command` then publishes the new review event so `CHANGES_REQUESTED` can become `APPROVE` without another model round. Extra words in the comment are ignored. Callers must list `issue_comment` and `pull_request_review_comment` on the workflow; pin `sayagaki_ref` to a publisher that defines `github-command`, and pin the reusable workflow to a github-workflows revision whose composite action runs that CLI.
 
 Do not create a hosted state directory whose slug is `_sayagaki-ledger` or `__advisory__`; those names are reserved beside per-repository state. The shared spend ledger uses `_sayagaki-ledger.lock` at the review volume root (not a repository slug).
 

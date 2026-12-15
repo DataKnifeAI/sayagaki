@@ -90,6 +90,9 @@ def test_reusable_workflow_delegates_to_composite_action() -> None:
     )
     assert "uses: ./.github/actions/sayagaki-review" not in text
     assert "run:" not in text
+    assert "issue_comment" in text
+    assert "@sayagaki" in text
+    assert "@dkai-sayagaki" in text
 
 
 @pytest.mark.skipif(not WORKFLOWS_ROOT.is_dir(), reason="sibling github-workflows checkout")
@@ -105,9 +108,11 @@ def test_composite_action_invokes_package_cli_only() -> None:
         "github-check-config",
         "github-review",
         "github-publish",
+        "github-command",
     ):
         assert sub in text
-        assert "sayagaki" in text
+    assert "github.event_name != 'issue_comment'" in text
+    assert "sayagaki" in text
     assert "github.event.repository.default_branch" not in text
     assert "run: |" not in text
 
@@ -558,3 +563,165 @@ def test_dispatch_publish_posts_replayed_request_changes() -> None:
     assert "publish-dispatch:" in text
     assert "steps.replay.outputs.exit_code == '2'" in text
     assert "sayagaki github-publish" in text
+
+
+def test_thread_key_accepts_github_app_login() -> None:
+    from sayagaki.github_ci import _thread_key
+
+    key = _thread_key(
+        {
+            "comments": {
+                "nodes": [
+                    {
+                        "author": {"login": "dkai-sayagaki[bot]"},
+                        "body": "pin\\n<!-- sayagaki:fp-pin -->\\n",
+                        "databaseId": 4411,
+                    }
+                ]
+            }
+        }
+    )
+    assert key == "fp-pin"
+
+
+def test_github_command_skips_non_command_comments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sayagaki.github_ci import github_command
+
+    event = tmp_path / "event.json"
+    event.write_text(
+        json.dumps(
+            {
+                "action": "created",
+                "issue": {"number": 20, "pull_request": {}},
+                "comment": {
+                    "body": "looks good",
+                    "user": {"login": "lee"},
+                    "author_association": "MEMBER",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+
+    def fail_open(*args: object, **kwargs: object) -> None:
+        raise AssertionError("non-command comments must not call GitHub or hosted review")
+
+    monkeypatch.setattr("sayagaki.github_ci.urllib.request.urlopen", fail_open)
+    assert github_command() == 0
+
+
+def test_github_command_approve_posts_an_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sayagaki.github_ci import github_command
+
+    event = tmp_path / "event.json"
+    event.write_text(
+        json.dumps(
+            {
+                "action": "created",
+                "issue": {"number": 20, "pull_request": {"url": "https://api.github.com/repos/DataKnifeAI/sayagaki/pulls/20"}},
+                "comment": {
+                    "body": "@sayagaki approve",
+                    "user": {"login": "lee"},
+                    "author_association": "MEMBER",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    review_path = tmp_path / "review.json"
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("SAYAGAKI_URL", "http://example.invalid")
+    monkeypatch.setenv("SAYAGAKI_API_TOKEN", "token")
+    monkeypatch.setenv("REVIEW_JSON", str(review_path))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "DataKnifeAI/sayagaki")
+    monkeypatch.setenv("GH_TOKEN", "token")
+    monkeypatch.setenv("APPROVE", "true")
+    calls: list[tuple[str, str, dict | None]] = []
+
+    class FakeResponse:
+        def __init__(self, payload: object) -> None:
+            self._payload = json.dumps(payload).encode("utf-8")
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def fake_urlopen(request, timeout=60):
+        url = request.full_url
+        payload = json.loads(request.data.decode("utf-8")) if request.data else None
+        calls.append((request.get_method(), url, payload))
+        if url.endswith("/pulls/20"):
+            return FakeResponse(
+                {
+                    "number": 20,
+                    "head": {"sha": "deadbeef", "ref": "topic"},
+                    "base": {"ref": "main"},
+                }
+            )
+        if url.endswith("/v1/command"):
+            assert payload is not None
+            assert payload["fingerprints"] == ["fp-pin"]
+            assert payload["head_sha"] == "deadbeef"
+            return FakeResponse(
+                {
+                    "verdict": "comment",
+                    "summary": "Operator dismissed 1 finding(s).",
+                    "head_sha": "deadbeef",
+                    "findings": [],
+                }
+            )
+        if url.endswith("/files?per_page=100&page=1"):
+            return FakeResponse([])
+        if url.endswith("/graphql") and payload and "reviewThreads" in payload["query"]:
+            return FakeResponse(
+                {
+                    "data": {
+                        "repository": {
+                            "pullRequest": {
+                                "reviewThreads": {
+                                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                    "nodes": [
+                                        {
+                                            "id": "THREAD_PIN",
+                                            "isResolved": False,
+                                            "comments": {
+                                                "nodes": [
+                                                    {
+                                                        "author": {"login": "dkai-sayagaki[bot]"},
+                                                        "body": "pin\n<!-- sayagaki:fp-pin -->\n",
+                                                        "databaseId": 4411,
+                                                    }
+                                                ]
+                                            },
+                                        }
+                                    ],
+                                }
+                            }
+                        }
+                    }
+                }
+            )
+        if url.endswith("/reviews"):
+            return FakeResponse({"id": 1})
+        if url.endswith("/graphql"):
+            return FakeResponse(
+                {"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}}
+            )
+        raise AssertionError(url)
+
+    monkeypatch.setattr("sayagaki.github_ci.urllib.request.urlopen", fake_urlopen)
+    assert github_command() == 0
+    commands = [item for item in calls if item[1].endswith("/v1/command")]
+    assert len(commands) == 1
+    reviews = [item for item in calls if item[1].endswith("/reviews")]
+    assert reviews[0][2]["event"] == "APPROVE"
