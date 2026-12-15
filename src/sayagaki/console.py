@@ -1,0 +1,315 @@
+"""Admin console: stored reviews, spend metrics, and a volume config overlay."""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from sayagaki.config import Settings
+from sayagaki.spend import load_ledger
+from sayagaki.store import load_state
+
+CONFIG_FIELDS = (
+    "scout_a",
+    "scout_b",
+    "adjudicator",
+    "effort",
+    "timeout_s",
+    "max_diff_chars",
+    "max_rounds",
+    "max_reviews_per_hour",
+    "max_reviews_per_pr_per_hour",
+    "max_reviews_per_repo_per_day",
+)
+_EFFORTS = {"low", "medium", "high"}
+_FLOAT_FIELDS = {"timeout_s"}
+_INT_FIELDS = {
+    "max_diff_chars",
+    "max_rounds",
+    "max_reviews_per_hour",
+    "max_reviews_per_pr_per_hour",
+    "max_reviews_per_repo_per_day",
+}
+
+
+def overlay_path(state_root: Path) -> Path:
+    return state_root / "config.json"
+
+
+def load_overlay(state_root: Path) -> dict[str, Any]:
+    path = overlay_path(state_root)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {key: data[key] for key in CONFIG_FIELDS if key in data}
+
+
+def save_overlay(state_root: Path, overlay: dict[str, Any]) -> None:
+    path = overlay_path(state_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(overlay, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def apply_overlay(settings: Settings, overlay: dict[str, Any]) -> Settings:
+    if not overlay:
+        return settings
+    kwargs: dict[str, Any] = {}
+    for key in CONFIG_FIELDS:
+        if key not in overlay:
+            continue
+        kwargs[key] = overlay[key]
+    return replace(settings, **kwargs) if kwargs else settings
+
+
+def runtime_settings(settings: Settings, state_root: Path) -> Settings:
+    return apply_overlay(settings, load_overlay(state_root))
+
+
+def public_config(settings: Settings) -> dict[str, Any]:
+    return {key: getattr(settings, key) for key in CONFIG_FIELDS}
+
+
+def parse_config_patch(payload: dict[str, Any]) -> dict[str, Any]:
+    if "api_key" in payload or "OPENROUTER_API_KEY" in payload:
+        raise ValueError("api_key cannot be set from the console")
+    unknown = [key for key in payload if key not in CONFIG_FIELDS]
+    if unknown:
+        raise ValueError(f"unknown config field: {unknown[0]}")
+    parsed: dict[str, Any] = {}
+    for key, value in payload.items():
+        if key in _INT_FIELDS:
+            parsed[key] = _as_int(key, value)
+        elif key in _FLOAT_FIELDS:
+            parsed[key] = _as_float(key, value)
+        else:
+            text = str(value or "").strip()
+            if not text:
+                raise ValueError(f"{key} is required")
+            if key == "effort" and text not in _EFFORTS:
+                raise ValueError("effort must be low, medium, or high")
+            parsed[key] = text
+    return parsed
+
+
+def patch_overlay(state_root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    parsed = parse_config_patch(payload)
+    overlay = load_overlay(state_root)
+    overlay.update(parsed)
+    save_overlay(state_root, overlay)
+    return overlay
+
+
+def list_reviews(state_root: Path) -> dict[str, Any]:
+    items = _review_items(state_root)
+    counts = {"total": len(items), "active": 0, "complete": 0, "blocked": 0}
+    for item in items:
+        counts[item["status"]] = counts.get(item["status"], 0) + 1
+    return {"reviews": items, "counts": counts}
+
+
+def metrics(state_root: Path, settings: Settings, *, now: datetime | None = None) -> dict[str, Any]:
+    stamp = now or datetime.now(UTC)
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=UTC)
+    items = _review_items(state_root)
+    calls = 0
+    ok_calls = 0
+    latency = 0
+    tokens = 0
+    cost = 0.0
+    covered = 0
+    by_repo: dict[str, dict[str, Any]] = {}
+    for item in items:
+        if item["coverage_complete"]:
+            covered += 1
+        cost += float(item["cost_usd"])
+        calls += int(item["calls"])
+        ok_calls += int(item["ok_calls"])
+        latency += int(item["latency_ms"])
+        tokens += int(item["tokens"])
+        repo = by_repo.setdefault(
+            item["repository"],
+            {"repository": item["repository"], "reviews": 0, "cost_usd": 0.0, "calls": 0},
+        )
+        repo["reviews"] += 1
+        repo["cost_usd"] = round(repo["cost_usd"] + float(item["cost_usd"]), 6)
+        repo["calls"] += int(item["calls"])
+    counts = {"total": len(items), "active": 0, "complete": 0, "blocked": 0}
+    for item in items:
+        counts[item["status"]] = counts.get(item["status"], 0) + 1
+    hour_cutoff = stamp - timedelta(hours=1)
+    day_cutoff = stamp - timedelta(hours=24)
+    ledger = load_ledger(state_root / "spend.json")
+    hour_used = 0
+    day_used = 0
+    hourly_map: dict[str, int] = defaultdict(int)
+    for entry in ledger:
+        created = _parse_stamp(str(entry.get("at") or ""))
+        if created is None:
+            continue
+        if created >= hour_cutoff:
+            hour_used += 1
+        if created >= day_cutoff:
+            day_used += 1
+            bucket = created.replace(minute=0, second=0, microsecond=0).isoformat()
+            hourly_map[bucket] += 1
+    hourly = [{"hour": hour, "count": hourly_map[hour]} for hour in sorted(hourly_map)]
+    call_ok_rate = (ok_calls / calls) if calls else 0.0
+    coverage_rate = (covered / len(items)) if items else 0.0
+    avg_latency = (latency / calls) if calls else 0.0
+    cost_per_review = (cost / len(items)) if items else 0.0
+    return {
+        "totals": {
+            "reviews": len(items),
+            "active": counts["active"],
+            "complete": counts["complete"],
+            "blocked": counts["blocked"],
+            "admissions_hour": hour_used,
+            "admissions_day": day_used,
+            "cost_usd": round(cost, 6),
+            "calls": calls,
+            "ok_calls": ok_calls,
+            "tokens": tokens,
+        },
+        "efficiency": {
+            "call_ok_rate": call_ok_rate,
+            "coverage_rate": coverage_rate,
+            "avg_latency_ms": avg_latency,
+            "cost_per_review": round(cost_per_review, 6),
+        },
+        "spend": {
+            "hour_limit": settings.max_reviews_per_hour,
+            "hour_used": hour_used,
+            "pr_hour_limit": settings.max_reviews_per_pr_per_hour,
+            "day_limit": settings.max_reviews_per_repo_per_day,
+            "day_used": day_used,
+        },
+        "hourly": hourly,
+        "by_repo": sorted(by_repo.values(), key=lambda row: row["repository"]),
+    }
+
+
+def _review_items(state_root: Path) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    if not state_root.is_dir():
+        return items
+    for path, channel, repository in _state_files(state_root):
+        state = load_state(path)
+        reviews = state.get("reviews") or {}
+        if not isinstance(reviews, dict):
+            continue
+        for key, record in reviews.items():
+            if not isinstance(record, dict):
+                continue
+            items.append(_review_row(str(key), record, repository=repository, channel=channel))
+    items.sort(key=lambda row: (row["repository"], row["key"]))
+    return items
+
+
+def _state_files(state_root: Path) -> list[tuple[Path, str, str]]:
+    found: list[tuple[Path, str, str]] = []
+    for child in sorted(state_root.iterdir()):
+        if child.name == "__advisory__" and child.is_dir():
+            for repo_dir in sorted(child.iterdir()):
+                state = repo_dir / "state.json"
+                if state.is_file():
+                    found.append((state, "advisory", repo_dir.name))
+            continue
+        if child.is_dir():
+            state = child / "state.json"
+            if state.is_file():
+                found.append((state, "github", child.name))
+    return found
+
+
+def _review_row(
+    key: str, record: dict[str, Any], *, repository: str, channel: str
+) -> dict[str, Any]:
+    branch, _, base_ref = key.partition("|")
+    findings = [item for item in (record.get("findings") or []) if isinstance(item, dict)]
+    blocking = sum(1 for item in findings if item.get("blocking"))
+    calls = [item for item in (record.get("calls") or []) if isinstance(item, dict)]
+    cost = sum(float(item.get("cost_usd") or 0) for item in calls)
+    ok_calls = sum(1 for item in calls if item.get("ok"))
+    latency = sum(int(item.get("latency_ms") or 0) for item in calls)
+    tokens = sum(
+        int(item.get("prompt_tokens") or 0) + int(item.get("completion_tokens") or 0)
+        for item in calls
+    )
+    complete = record.get("coverage_complete") is True
+    verdict = str(record.get("verdict") or "comment")
+    if not complete:
+        status = "active"
+    elif verdict == "request_changes":
+        status = "blocked"
+    else:
+        status = "complete"
+    return {
+        "key": key,
+        "repository": repository,
+        "channel": channel,
+        "branch": branch,
+        "base_ref": base_ref,
+        "head_sha": str(record.get("last_head") or ""),
+        "rounds": int(record.get("rounds") or 0),
+        "verdict": verdict,
+        "coverage_complete": complete,
+        "status": status,
+        "blocking": blocking,
+        "findings": len(findings),
+        "summary": str(record.get("summary") or ""),
+        "cost_usd": round(cost, 6),
+        "calls": len(calls),
+        "ok_calls": ok_calls,
+        "latency_ms": latency,
+        "tokens": tokens,
+    }
+
+
+def _as_int(name: str, value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        try:
+            if isinstance(value, float) and value.is_integer():
+                value = int(value)
+            elif isinstance(value, str) and value.strip().lstrip("-").isdigit():
+                value = int(value.strip())
+            else:
+                raise TypeError
+        except (TypeError, ValueError):
+            raise ValueError(f"{name} must be an integer") from None
+    if name != "max_reviews_per_repo_per_day" and value <= 0:
+        raise ValueError(f"{name} must be greater than 0")
+    if value < 0:
+        raise ValueError(f"{name} must be greater than or equal to 0")
+    return value
+
+
+def _as_float(name: str, value: Any) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a number") from None
+    if number <= 0:
+        raise ValueError(f"{name} must be greater than 0")
+    return number
+
+
+def _parse_stamp(stamp: str) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed
