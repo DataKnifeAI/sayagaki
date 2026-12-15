@@ -268,12 +268,10 @@ def github_publish() -> int:
                 return 1
         try:
             _resolve_stale_threads(headers, open_threads, keep)
-        except urllib.error.HTTPError as exc:
-            print(exc.read().decode("utf-8", errors="replace"))
-            return 1
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
-            print(str(exc))
-            return 1
+        except urllib.error.HTTPError as err:
+            print(err.read().decode("utf-8", errors="replace"))
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as err:
+            print(str(err))
     return 0
 
 
@@ -605,22 +603,30 @@ def _resolve_stale_threads(
         thread_id = str(thread.get("id") or "")
         if not thread_id or thread.get("resolved") or key in keep:
             continue
-        result = _github_json(
-            "https://api.github.com/graphql",
-            headers,
-            payload={
-                "query": """
-                mutation($id: ID!) {
-                  resolveReviewThread(input: {threadId: $id}) {
-                    thread { isResolved }
-                  }
-                }
-                """,
-                "variables": {"id": thread_id},
-            },
-        )
+        try:
+            result = _github_json(
+                "https://api.github.com/graphql",
+                headers,
+                payload={
+                    "query": """
+                    mutation($id: ID!) {
+                      resolveReviewThread(input: {threadId: $id}) {
+                        thread { isResolved }
+                      }
+                    }
+                    """,
+                    "variables": {"id": thread_id},
+                },
+            )
+        except urllib.error.HTTPError as err:
+            print(err.read().decode("utf-8", errors="replace"))
+            continue
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as err:
+            print(str(err))
+            continue
         if isinstance(result, dict) and result.get("errors"):
-            raise ValueError(str(result.get("errors")))
+            print(result.get("errors"))
+            continue
 
 
 def _review_repo() -> Path:
