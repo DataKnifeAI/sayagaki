@@ -69,7 +69,13 @@ def test_sayagaki_review_caller_points_at_github_workflows() -> None:
     assert "dc8a87f8361054fa4423eb904fa1175994171589" not in text
     # d7332a8 is not on a github-workflows branch; Actions cannot resolve it.
     assert "d7332a8150207cf299b03a00ccbe46ecad1d0321" not in text
-    assert "2071bc5e53ba6593f24b8c0d405645184b68149a" in text
+    # 2071bc5 predates dkai-sayagaki publish; 97c3684 exits 1 on resolve FORBIDDEN.
+    assert "2071bc5e53ba6593f24b8c0d405645184b68149a" not in text
+    assert "97c368455ac365e8b3e0f4e207aff55b0379fac7" not in text
+    assert "2dfd37bbadef8383aa4b8e1548fdb766a35b4426" in text
+    assert "90d8ffc49c8cf92f1f3b3007439e41496a94672e" in text
+    assert "SAYAGAKI_GH_APP_PRIVATE_KEY" in text
+    assert "create-github-app-token" in text
     assert not (ROOT / ".github/workflows/reusable-review.yml").exists()
     assert not (ROOT / ".github/actions/review/action.yml").exists()
 
