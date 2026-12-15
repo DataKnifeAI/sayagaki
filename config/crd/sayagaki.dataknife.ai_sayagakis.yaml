@@ -28,6 +28,15 @@ spec:
           spec:
             description: Namespaced Sayagaki review service.
             properties:
+              adminCredentialsSecretRef:
+                description: Secret that holds `username` and `admin-password` (same keys as Freya).
+                nullable: true
+                properties:
+                  name:
+                    type: string
+                required:
+                - name
+                type: object
               apiTokenSecretRef:
                 properties:
                   key:
@@ -37,6 +46,35 @@ spec:
                     type: string
                 required:
                 - name
+                type: object
+              authentik:
+                default:
+                  enabled: false
+                description: Authentik SSO for `GET /v1/auth/sso`. Off until `enabled`.
+                properties:
+                  enabled:
+                    default: false
+                    type: boolean
+                  group:
+                    nullable: true
+                    type: string
+                  issuer:
+                    nullable: true
+                    type: string
+                  jwks:
+                    nullable: true
+                    type: string
+                  jwtSecretRef:
+                    nullable: true
+                    properties:
+                      key:
+                        default: token
+                        type: string
+                      name:
+                        type: string
+                    required:
+                    - name
+                    type: object
                 type: object
               image:
                 default: {}
