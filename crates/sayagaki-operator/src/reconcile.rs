@@ -128,7 +128,7 @@ fn ingress_url(obj: &Sayagaki) -> Option<String> {
 
 async fn missing_secret(ctx: &Ctx, ns: &str, obj: &Sayagaki) -> Result<Option<String>, Error> {
     let secrets: Api<Secret> = Api::namespaced(ctx.client.clone(), ns);
-    for (name, key) in [
+    let mut required = vec![
         (
             obj.spec.open_router.secret_ref.name.as_str(),
             obj.spec.open_router.secret_ref.key.as_str(),
@@ -137,7 +137,17 @@ async fn missing_secret(ctx: &Ctx, ns: &str, obj: &Sayagaki) -> Result<Option<St
             obj.spec.api_token_secret_ref.name.as_str(),
             obj.spec.api_token_secret_ref.key.as_str(),
         ),
-    ] {
+    ];
+    if let Some(admin) = &obj.spec.admin_credentials_secret_ref {
+        required.push((admin.name.as_str(), "username"));
+        required.push((admin.name.as_str(), "admin-password"));
+    }
+    if obj.spec.authentik.enabled {
+        if let Some(jwt) = &obj.spec.authentik.jwt_secret_ref {
+            required.push((jwt.name.as_str(), jwt.key.as_str()));
+        }
+    }
+    for (name, key) in required {
         match secrets.get_opt(name).await? {
             None => return Ok(Some(format!("Secret {name} is not present"))),
             Some(secret) => {
@@ -370,6 +380,7 @@ async fn ensure_deployment(
     if let Some(model) = &obj.spec.models.adjudicator {
         env.push(plain("SAYAGAKI_ADJUDICATOR", model));
     }
+    env.extend(auth_env(obj));
 
     let dep = Deployment {
         metadata: ObjectMeta {
@@ -521,6 +532,54 @@ async fn ensure_deployment(
     api.patch(name, &PatchParams::apply(MANAGED_BY).force(), &Patch::Apply(&dep))
         .await?;
     Ok(())
+}
+
+fn authentik_forward_auth_address() -> &'static str {
+    // nprd has no authentik-server. Authentik lives on prd-apps.
+    "https://auth.dataknife.net/outpost.goauthentik.io/auth/traefik"
+}
+
+fn auth_env(obj: &Sayagaki) -> Vec<EnvVar> {
+    let mut env = Vec::new();
+    if let Some(admin) = &obj.spec.admin_credentials_secret_ref {
+        env.push(env_secret(
+            "SAYAGAKI_ADMIN_USER",
+            &admin.name,
+            "username",
+        ));
+        env.push(env_secret(
+            "SAYAGAKI_ADMIN_PASSWORD",
+            &admin.name,
+            "admin-password",
+        ));
+    }
+    if !obj.spec.authentik.enabled {
+        return env;
+    }
+    env.push(plain("SAYAGAKI_AUTHENTIK", "1"));
+    if let Some(group) = obj.spec.authentik.group.as_deref().filter(|g| !g.is_empty()) {
+        env.push(plain("SAYAGAKI_AUTHENTIK_GROUP", group));
+    }
+    if let Some(secret) = &obj.spec.authentik.jwt_secret_ref {
+        env.push(env_secret(
+            "SAYAGAKI_AUTHENTIK_JWT_SECRET",
+            &secret.name,
+            &secret.key,
+        ));
+    }
+    if let Some(jwks) = obj.spec.authentik.jwks.as_deref().filter(|v| !v.is_empty()) {
+        env.push(plain("SAYAGAKI_AUTHENTIK_JWKS", jwks));
+    }
+    if let Some(issuer) = obj
+        .spec
+        .authentik
+        .issuer
+        .as_deref()
+        .filter(|v| !v.is_empty())
+    {
+        env.push(plain("SAYAGAKI_AUTHENTIK_ISSUER", issuer));
+    }
+    env
 }
 
 fn env_secret(name: &str, secret: &str, key: &str) -> EnvVar {
@@ -684,7 +743,7 @@ async fn patch_status(ctx: &Ctx, ns: &str, name: &str, status: SayagakiStatus) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sayagaki_crd::{IngressSpec, RunnerSpec, SayagakiSpec, TokenSecretRef};
+    use sayagaki_crd::{IngressSpec, NamedSecretRef, RunnerSpec, SayagakiSpec, TokenSecretRef};
 
     fn sample() -> Sayagaki {
         Sayagaki::new(
@@ -708,6 +767,8 @@ mod tests {
                 runners: RunnerSpec {
                     label: Some("dkai-nprd".into()),
                 },
+                authentik: Default::default(),
+                admin_credentials_secret_ref: None,
             },
         )
     }
@@ -772,6 +833,90 @@ mod tests {
         assert_eq!(
             ingress_url(&obj).as_deref(),
             Some("https://sayagaki.dataknife.net")
+        );
+    }
+
+    #[test]
+    fn authentik_env_is_off_by_default() {
+        let names: Vec<_> = auth_env(&sample()).into_iter().map(|e| e.name).collect();
+        assert!(!names.iter().any(|n| n == "SAYAGAKI_AUTHENTIK"));
+        assert!(!names.iter().any(|n| n == "SAYAGAKI_ADMIN_PASSWORD"));
+    }
+
+    #[test]
+    fn authentik_env_sets_flag_group_jwt_and_admin() {
+        let mut obj = sample();
+        obj.spec.authentik.enabled = true;
+        obj.spec.authentik.group = Some("dataknife".into());
+        obj.spec.authentik.jwt_secret_ref = Some(TokenSecretRef {
+            name: "sayagaki-authentik".into(),
+            key: "jwt".into(),
+        });
+        obj.spec.admin_credentials_secret_ref = Some(NamedSecretRef {
+            name: "sayagaki-admin".into(),
+        });
+        let env = auth_env(&obj);
+        let flag = env
+            .iter()
+            .find(|e| e.name == "SAYAGAKI_AUTHENTIK")
+            .and_then(|e| e.value.as_deref());
+        let group = env
+            .iter()
+            .find(|e| e.name == "SAYAGAKI_AUTHENTIK_GROUP")
+            .and_then(|e| e.value.as_deref());
+        let jwt = env
+            .iter()
+            .find(|e| e.name == "SAYAGAKI_AUTHENTIK_JWT_SECRET")
+            .and_then(|e| {
+                e.value_from
+                    .as_ref()
+                    .and_then(|v| v.secret_key_ref.as_ref())
+                    .map(|s| format!("{}/{}", s.name, s.key))
+            });
+        let user = env
+            .iter()
+            .find(|e| e.name == "SAYAGAKI_ADMIN_USER")
+            .and_then(|e| {
+                e.value_from
+                    .as_ref()
+                    .and_then(|v| v.secret_key_ref.as_ref())
+                    .map(|s| format!("{}/{}", s.name, s.key))
+            });
+        let password = env
+            .iter()
+            .find(|e| e.name == "SAYAGAKI_ADMIN_PASSWORD")
+            .and_then(|e| {
+                e.value_from
+                    .as_ref()
+                    .and_then(|v| v.secret_key_ref.as_ref())
+                    .map(|s| format!("{}/{}", s.name, s.key))
+            });
+        assert_eq!(flag, Some("1"));
+        assert_eq!(group, Some("dataknife"));
+        assert_eq!(jwt.as_deref(), Some("sayagaki-authentik/jwt"));
+        assert_eq!(user.as_deref(), Some("sayagaki-admin/username"));
+        assert_eq!(password.as_deref(), Some("sayagaki-admin/admin-password"));
+    }
+
+    #[test]
+    fn nprd_forward_auth_uses_public_authentik() {
+        assert_eq!(
+            authentik_forward_auth_address(),
+            "https://auth.dataknife.net/outpost.goauthentik.io/auth/traefik"
+        );
+    }
+
+    #[test]
+    fn outpost_sample_talks_https_to_authentik() {
+        let yaml = include_str!("../../../docs/authentik-forward-auth.yaml");
+        assert!(yaml.contains(authentik_forward_auth_address()));
+        assert!(
+            yaml.contains("scheme: https"),
+            "outpost backend must use Traefik scheme https, not a plaintext HTTPRoute"
+        );
+        assert!(
+            !yaml.contains("kind: HTTPRoute"),
+            "Gateway HTTPRoute backends are plaintext HTTP"
         );
     }
 }

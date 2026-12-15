@@ -104,6 +104,29 @@ pub struct RunnerSpec {
     pub label: Option<String>,
 }
 
+/// Secret that holds `username` and `admin-password` (same keys as Freya).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedSecretRef {
+    pub name: String,
+}
+
+/// Authentik SSO for `GET /v1/auth/sso`. Off until `enabled`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthentikSpec {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwt_secret_ref: Option<TokenSecretRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwks: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+}
+
 /// Namespaced Sayagaki review service.
 #[derive(CustomResource, Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[kube(
@@ -136,6 +159,10 @@ pub struct SayagakiSpec {
     pub ingress: IngressSpec,
     #[serde(default)]
     pub runners: RunnerSpec,
+    #[serde(default)]
+    pub authentik: AuthentikSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_credentials_secret_ref: Option<NamedSecretRef>,
 }
 
 fn default_replicas() -> i32 {

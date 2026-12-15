@@ -36,3 +36,12 @@ spec:
     # ARC scale-set label from the nprd reinstall plan. GitHub-hosted runners
     # call the ingress URL instead of the in-cluster service.
     label: dkai-nprd
+  # Off until the Authentik Proxy provider and jwt secret exist.
+  authentik:
+    enabled: false
+    group: dataknife
+    jwtSecretRef:
+      name: sayagaki-authentik
+      key: jwt
+  adminCredentialsSecretRef:
+    name: sayagaki-admin
