@@ -235,6 +235,38 @@ def test_retry_generations_sum_provider_cost(
     assert call.completion_tokens == 6
 
 
+def test_failed_call_keeps_billed_generation_cost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = HttpChatClient(_settings(tmp_path))
+    idx = {"n": 0}
+
+    def fake_post(url, headers, payload):
+        n = idx["n"]
+        idx["n"] += 1
+        return _FakeResponse(
+            {
+                "choices": [
+                    {"finish_reason": "length", "message": {"content": None}}
+                ],
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 2,
+                    "cost": 0.01 * (n + 1),
+                },
+            }
+        )
+
+    monkeypatch.setattr(client, "_post", fake_post)
+    parsed, call = client.complete(role="scout_a", model="scout-a", system="s", user="u")
+    assert parsed == {}
+    assert call.ok is False
+    assert "truncated" in call.error
+    assert call.cost_usd == pytest.approx(0.06)
+    assert call.prompt_tokens == 30
+    assert call.completion_tokens == 6
+
+
 def test_provider_400_keeps_the_error_body(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

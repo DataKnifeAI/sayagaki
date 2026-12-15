@@ -88,8 +88,8 @@ class HttpChatClient:
             "X-Title": "Sayagaki",
         }
         url = self.settings.base_url.rstrip("/") + "/chat/completions"
+        billed = _UsageTotals()
         try:
-            billed = _UsageTotals()
             response = self._post_with_retry(url, headers, payload, billed)
             if response.status_code >= 400:
                 payload.pop("reasoning_effort", None)
@@ -117,6 +117,9 @@ class HttpChatClient:
                 model=model,
                 ok=False,
                 latency_ms=int((time.perf_counter() - started) * 1000),
+                prompt_tokens=billed.prompt_tokens,
+                completion_tokens=billed.completion_tokens,
+                cost_usd=billed.cost_usd,
                 error=_call_error(exc),
             )
             return {}, call
