@@ -56,7 +56,7 @@ On the repository:
 | Name | Kind | Value |
 |------|------|-------|
 | `SAYAGAKI_URL` | variable | `https://sayagaki.dataknife.net` for GitHub-hosted runners, or `http://sayagaki.sayagaki.svc.cluster.local` for runners in the same cluster |
-| `SAYAGAKI_API_TOKEN` | secret | the same token stored in `sayagaki-api-token` |
+| `SAYAGAKI_API_TOKEN` | secret | a minted **review** token (`sayagaki token create --channel github`). Do not copy the cluster bootstrap secret `sayagaki-api-token` |
 | `SAYAGAKI_RUNNER` | variable | leave unset to use `dkai-nprd` |
 | `SAYAGAKI_REVIEW_DRAFTS` | variable | leave unset or any value other than `true` to skip draft pull requests |
 

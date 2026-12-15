@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hmac
 import json
 import os
 import re
@@ -10,7 +9,7 @@ from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from sayagaki.config import Settings, load_settings
 from sayagaki.diff import diff_from_text
@@ -18,17 +17,34 @@ from sayagaki.llm import HttpChatClient
 from sayagaki.report import render_json, render_markdown
 from sayagaki.review import RoundLimit, replay_stored_review, run_review
 from sayagaki.spend import SpendLimit
+from sayagaki.tokens import (
+    AuthConfig,
+    Principal,
+    auth_status,
+    authenticate_http,
+    create_token,
+    list_tokens,
+    login_password,
+    login_sso,
+    revoke_token,
+)
 
 MAX_BODY = 1_000_000
 _SLUG = re.compile(r"[^A-Za-z0-9._-]+")
+_ADMIN_HTML = Path(__file__).resolve().parent / "static" / "admin.html"
+
+
+def _authentik_jwt(raw: str) -> bool:
+    parts = raw.split(".")
+    return len(parts) == 3 and all(parts)
 
 
 def serve(host: str, port: int) -> int:
     state_root = Path(os.environ.get("SAYAGAKI_STATE_DIR", "/data")).expanduser()
     state_root.mkdir(parents=True, exist_ok=True)
     settings = load_settings(state_root)
-    token = os.environ.get("SAYAGAKI_API_TOKEN", "").strip()
-    server = ThreadingHTTPServer((host, port), _handler(settings, state_root, token))
+    auth = _auth_config(state_root)
+    server = ThreadingHTTPServer((host, port), _handler(settings, state_root, auth))
     print(f"sayagaki serve http://{host}:{port}", flush=True)
     try:
         server.serve_forever()
@@ -37,71 +53,255 @@ def serve(host: str, port: int) -> int:
     return 0
 
 
-def _handler(settings: Settings, state_root: Path, token: str):
+def _admin_page() -> str:
+    return _ADMIN_HTML.read_text(encoding="utf-8")
+
+
+def _sso_html(session: dict[str, Any]) -> str:
+    payload = (
+        json.dumps(
+            {"token": session.get("token"), "username": session.get("username") or ""}
+        )
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+    return (
+        "<!DOCTYPE html><meta charset=\"utf-8\"><title>Sayagaki</title>"
+        f"<script>const session={payload};"
+        "localStorage.setItem('sayagaki.token', session.token);"
+        "localStorage.setItem('sayagaki.username', session.username);"
+        "location.replace('/admin');</script>"
+    )
+
+
+def _public_status(settings: Settings, auth: AuthConfig) -> dict[str, Any]:
+    payload = auth_status(auth)
+    payload["models"] = {
+        "scout_a": settings.scout_a,
+        "scout_b": settings.scout_b,
+        "adjudicator": settings.adjudicator,
+    }
+    payload["replicas"] = os.environ.get("SAYAGAKI_REPLICAS", "").strip()
+    return payload
+
+
+def _auth_config(state_root: Path) -> AuthConfig:
+    flag = os.environ.get("SAYAGAKI_AUTHENTIK", "").strip().lower()
+    return AuthConfig(
+        bootstrap_token=os.environ.get("SAYAGAKI_API_TOKEN", "").strip(),
+        admin_user=os.environ.get("SAYAGAKI_ADMIN_USER", "admin").strip() or "admin",
+        admin_password=os.environ.get("SAYAGAKI_ADMIN_PASSWORD", "").strip(),
+        tokens_root=state_root,
+        authentik=flag in {"1", "true", "yes", "on"},
+        authentik_group=os.environ.get("SAYAGAKI_AUTHENTIK_GROUP", "").strip(),
+    )
+
+
+def _handler(settings: Settings, state_root: Path, auth: AuthConfig | str):
+    if isinstance(auth, str):
+        auth = AuthConfig(
+            bootstrap_token=auth,
+            admin_user="admin",
+            admin_password="",
+            tokens_root=state_root,
+        )
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
             print(f"sayagaki: {self.address_string()} {fmt % args}", flush=True)
 
         def do_GET(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
+            if path in {"/", "/admin"}:
+                self._send_raw(200, _admin_page(), "text/html; charset=utf-8")
+                return
             if path in {"/healthz", "/readyz"}:
                 self._send(200, {"ok": True})
                 return
-            if path == "/v1/review":
-                if not token:
-                    self._send(503, {"error": "SAYAGAKI_API_TOKEN is not configured"})
+            if path in {"/v1/auth/status", "/v1/status"}:
+                self._send(200, _public_status(settings, auth))
+                return
+            if path == "/v1/auth/sso":
+                if not auth.authentik:
+                    self._send(401, {"error": "Authentik is not enabled"})
                     return
-                if not _authorized(self.headers.get("Authorization", ""), token):
-                    self._send(401, {"error": "unauthorized"})
+                username = (self.headers.get("X-authentik-username") or "").strip()
+                display = (self.headers.get("X-authentik-name") or "").strip()
+                groups = self.headers.get("X-authentik-groups") or ""
+                jwt = (self.headers.get("X-authentik-jwt") or "").strip()
+                if not username:
+                    self._send(
+                        401,
+                        {
+                            "error": (
+                                "Authentik session missing — use Sign in with Authentik "
+                                "from the login page"
+                            )
+                        },
+                    )
+                    return
+                if not _authentik_jwt(jwt):
+                    self._send(401, {"error": "Authentik jwt missing"})
+                    return
+                if not auth.authentik_group.strip():
+                    self._send(401, {"error": "Authentik group is not configured"})
+                    return
+                session = login_sso(auth, username, display, groups)
+                if session is None:
+                    self._send(401, {"error": "Authentik group is not allowed"})
+                    return
+                if "text/html" in (self.headers.get("Accept") or ""):
+                    self._send_raw(200, _sso_html(session), "text/html; charset=utf-8")
+                    return
+                self._send(200, session)
+                return
+            if path == "/v1/tokens":
+                if self._require_admin() is None:
+                    return
+                self._send(200, list_tokens(auth.tokens_root))
+                return
+            if path == "/v1/review":
+                if self._require_review() is None:
                     return
                 raw_query = parse_qs(urlparse(self.path).query)
                 params = {key: values[0] for key, values in raw_query.items() if values}
                 status, body, content_type = replay_request(settings, state_root, params)
-                data = body.encode("utf-8")
-                self.send_response(status)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                self._send_raw(status, body, content_type)
                 return
             self._send(404, {"error": "not found"})
 
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
+            if path == "/v1/auth/login":
+                payload = self._read_json()
+                if payload is None:
+                    return
+                session = login_password(
+                    auth,
+                    str(payload.get("username") or ""),
+                    str(payload.get("password") or ""),
+                )
+                if session is None:
+                    self._send(401, {"error": "unauthorized"}, challenge=True)
+                    return
+                self._send(200, session)
+                return
+            if path == "/v1/tokens":
+                if self._require_admin() is None:
+                    return
+                payload = self._read_json()
+                if payload is None:
+                    return
+                name = str(payload.get("name") or "").strip()
+                if not name:
+                    self._send(400, {"error": "token name is required"})
+                    return
+                role = str(payload.get("role") or "review").strip() or "review"
+                channel = str(payload.get("channel") or "mcp").strip() or "mcp"
+                try:
+                    record, plaintext = create_token(
+                        auth.tokens_root, name=name, role=role, channel=channel
+                    )
+                except ValueError as exc:
+                    self._send(400, {"error": str(exc)})
+                    return
+                body = dict(record)
+                body["token"] = plaintext
+                self._send(201, body)
+                return
             if path != "/v1/review":
                 self._send(404, {"error": "not found"})
                 return
-            if not token:
-                self._send(503, {"error": "SAYAGAKI_API_TOKEN is not configured"})
+            if self._require_review() is None:
                 return
-            if not _authorized(self.headers.get("Authorization", ""), token):
-                self._send(401, {"error": "unauthorized"})
+            payload = self._read_json()
+            if payload is None:
                 return
+            status, body, content_type = review_request(settings, state_root, payload)
+            self._send_raw(status, body, content_type)
+
+        def do_DELETE(self) -> None:  # noqa: N802
+            path = urlparse(self.path).path
+            prefix = "/v1/tokens/"
+            if not path.startswith(prefix) or path == prefix:
+                self._send(404, {"error": "not found"})
+                return
+            if self._require_admin() is None:
+                return
+            token_id = unquote(path[len(prefix) :])
+            if not revoke_token(auth.tokens_root, token_id):
+                self._send(404, {"error": "token not found"})
+                return
+            self._send(200, {"id": token_id, "revoked": True})
+
+        def _principal(self) -> Principal | None:
+            return authenticate_http(self.headers.get("Authorization", ""), config=auth)
+
+        def _require_review(self) -> Principal | None:
+            principal = self._principal()
+            if principal is None:
+                if not auth.bootstrap_token and not auth.admin_password:
+                    self._send(503, {"error": "SAYAGAKI_API_TOKEN is not configured"})
+                    return None
+                self._send(401, {"error": "unauthorized"}, challenge=True)
+                return None
+            if not principal.can_review:
+                self._send(
+                    403,
+                    {
+                        "error": (
+                            "bootstrap and admin logins cannot review "
+                            "after a review token exists"
+                        )
+                    },
+                )
+                return None
+            return principal
+
+        def _require_admin(self) -> Principal | None:
+            principal = self._principal()
+            if principal is None:
+                if not auth.bootstrap_token and not auth.admin_password:
+                    self._send(503, {"error": "SAYAGAKI_API_TOKEN is not configured"})
+                    return None
+                self._send(401, {"error": "unauthorized"}, challenge=True)
+                return None
+            if not principal.can_admin:
+                self._send(403, {"error": "admin credentials are required"})
+                return None
+            return principal
+
+        def _read_json(self) -> dict | None:
             length = int(self.headers.get("Content-Length") or "0")
             if length <= 0 or length > MAX_BODY:
                 self._send(400, {"error": "request body is missing or too large"})
-                return
+                return None
             raw = self.rfile.read(length)
             try:
                 payload = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
                 self._send(400, {"error": "body must be JSON"})
-                return
+                return None
             if not isinstance(payload, dict):
                 self._send(400, {"error": "body must be a JSON object"})
-                return
-            status, body, content_type = review_request(settings, state_root, payload)
-            data = body.encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+                return None
+            return payload
 
-        def _send(self, status: int, payload: dict) -> None:
+        def _send(self, status: int, payload: dict | list, *, challenge: bool = False) -> None:
             data = (json.dumps(payload) + "\n").encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            if challenge:
+                self.send_header("WWW-Authenticate", 'Bearer, Basic realm="sayagaki"')
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _send_raw(self, status: int, body: str, content_type: str) -> None:
+            data = body.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -139,14 +339,6 @@ def _reviewed_chars(value: object) -> tuple[int, str | None]:
     if value < 0:
         return 0, "reviewed_chars must be a non-negative integer"
     return value, None
-
-
-def _authorized(header: str, token: str) -> bool:
-    prefix = "Bearer "
-    if not header.startswith(prefix):
-        return False
-    given = header[len(prefix) :].strip()
-    return hmac.compare_digest(given, token)
 
 
 def review_request(

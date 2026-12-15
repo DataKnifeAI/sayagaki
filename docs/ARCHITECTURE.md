@@ -48,6 +48,6 @@ Hosted credentials and local model credentials each must come from one place: ei
 
 ## Cluster
 
-The operator reconciles a `Sayagaki` custom resource into the review Deployment, Service, volume, and Ingress. The review Deployment runs three replicas on a ReadWriteMany volume. A rollout keeps the current reviewers Ready until the replacements pass readiness. Runners call `POST /v1/review` with the pull request diff. The model key and runner token come from Secrets in that namespace. Hosted state lives on the review volume, one directory per repository. Review records and the spend ledger use file locks on that volume.
+The operator reconciles a `Sayagaki` custom resource into the review Deployment, Service, volume, and Ingress. The review Deployment runs three replicas on a ReadWriteMany volume. A rollout keeps the current reviewers Ready until the replacements pass readiness. Runners call `POST /v1/review` with the pull request diff. The model key and bootstrap admin token come from Secrets in that namespace. Minted review tokens are hashed on the review volume (`tokens.json`). Review records and the spend ledger use file locks on that volume. Auth is documented in [AUTH.md](AUTH.md).
 
 GitHub-hosted runners use the Ingress URL. In-cluster runners use the Service URL after the ARC scale set is attached. The operator records both URLs and the runner label. It does not install the runners.
