@@ -50,7 +50,15 @@ def load_overlay(state_root: Path) -> dict[str, Any]:
         return {}
     if not isinstance(data, dict):
         return {}
-    return {key: data[key] for key in CONFIG_FIELDS if key in data}
+    parsed: dict[str, Any] = {}
+    for key in CONFIG_FIELDS:
+        if key not in data:
+            continue
+        try:
+            parsed.update(parse_config_patch({key: data[key]}))
+        except ValueError:
+            continue
+    return parsed
 
 
 def save_overlay(state_root: Path, overlay: dict[str, Any]) -> None:

@@ -248,6 +248,28 @@ def test_config_patch_updates_runtime_models(tmp_path: Path) -> None:
         server.server_close()
 
 
+def test_invalid_overlay_does_not_poison_runtime(tmp_path: Path) -> None:
+    (tmp_path / "config.json").write_text(
+        json.dumps({"scout_a": "z-ai/glm-5.3-flash", "max_rounds": "x", "timeout_s": None}),
+        encoding="utf-8",
+    )
+    server, conn = _start(tmp_path)
+    try:
+        status, _, raw = _admin(conn, "GET", "/v1/config")
+        assert status == 200
+        payload = json.loads(raw)
+        assert payload["scout_a"] == "z-ai/glm-5.3-flash"
+        assert payload["max_rounds"] == 2
+        assert payload["timeout_s"] == 5
+        status, _, raw = _read(conn, "GET", "/v1/status")
+        assert status == 200
+        assert json.loads(raw)["models"]["scout_a"] == "z-ai/glm-5.3-flash"
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+
+
 def test_admin_html_has_dashboard_metrics_and_config_tabs(tmp_path: Path) -> None:
     server, conn = _start(tmp_path)
     try:
