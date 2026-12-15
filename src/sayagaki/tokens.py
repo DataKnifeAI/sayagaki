@@ -34,6 +34,9 @@ class AuthConfig:
     tokens_root: Path
     authentik: bool = False
     authentik_group: str = ""
+    authentik_jwt_secret: str = ""
+    authentik_jwks: str = ""
+    authentik_issuer: str = ""
 
 
 @dataclass(frozen=True)
@@ -121,10 +124,128 @@ def has_stored_tokens(root: Path) -> bool:
     return bool(payload.get("tokens"))
 
 
+def _session_material(config: AuthConfig) -> str:
+    secret = (config.bootstrap_token or config.admin_password).strip()
+    if secret:
+        return secret
+    path = config.tokens_root / "session.key"
+    if path.is_file():
+        stored = path.read_text(encoding="utf-8").strip()
+        if stored:
+            return stored
+    value = secrets.token_urlsafe(32)
+    path.write_text(value + "\n", encoding="utf-8")
+    return value
+
+
+def _b64url_decode(raw: str) -> bytes:
+    pad = "=" * (-len(raw) % 4)
+    return base64.urlsafe_b64decode(raw + pad)
+
+
+def jwt_claim_username(claims: dict[str, Any]) -> str:
+    for key in ("preferred_username", "nickname", "sub"):
+        value = str(claims.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def jwt_matches_user(claims: dict[str, Any], username: str) -> bool:
+    claim = jwt_claim_username(claims)
+    user = username.strip()
+    return bool(user and claim and _const_eq(user, claim))
+
+
+def jwt_claim_groups(claims: dict[str, Any]) -> str | None:
+    raw = claims.get("groups")
+    if isinstance(raw, list):
+        return ",".join(str(item) for item in raw)
+    if isinstance(raw, str):
+        return raw
+    return None
+
+
+def verify_authentik_jwt(token: str, config: AuthConfig) -> dict[str, Any] | None:
+    raw = token.strip()
+    if raw.count(".") != 2 or not all(raw.split(".")):
+        return None
+    secret = config.authentik_jwt_secret.strip()
+    if secret:
+        return _verify_hs256(raw, secret, config.authentik_issuer.strip())
+    jwks = config.authentik_jwks.strip()
+    if jwks:
+        return _verify_jwks(raw, jwks, config.authentik_issuer.strip())
+    return None
+
+
+def _verify_hs256(
+    token: str, secret: str, issuer: str
+) -> dict[str, Any] | None:
+    header_b64, payload_b64, sig_b64 = token.split(".")
+    try:
+        header = json.loads(_b64url_decode(header_b64))
+        payload = json.loads(_b64url_decode(payload_b64))
+        given = _b64url_decode(sig_b64)
+    except (ValueError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(header, dict) or not isinstance(payload, dict):
+        return None
+    if str(header.get("alg") or "") != "HS256":
+        return None
+    try:
+        signing = f"{header_b64}.{payload_b64}".encode("ascii")
+    except UnicodeEncodeError:
+        return None
+    expected = hmac.new(secret.encode("utf-8"), signing, hashlib.sha256).digest()
+    if len(given) != len(expected) or not hmac.compare_digest(given, expected):
+        return None
+    return _jwt_claims_ok(payload, issuer)
+
+
+def _verify_jwks(token: str, url: str, issuer: str) -> dict[str, Any] | None:
+    try:
+        import jwt
+        from jwt import PyJWKClient
+    except ImportError:
+        return None
+    try:
+        key = PyJWKClient(url).get_signing_key_from_jwt(token)
+        options = {"require": ["exp"], "verify_aud": False}
+        kwargs: dict[str, Any] = {
+            "algorithms": ["RS256"],
+            "options": options,
+            "leeway": 30,
+        }
+        if issuer:
+            kwargs["issuer"] = issuer
+            kwargs["options"] = {**options, "require": ["exp", "iss"]}
+        payload = jwt.decode(token, key.key, **kwargs)
+    except Exception:  # noqa: BLE001 - invalid SSO jwt is a 401, not a 500
+        return None
+    if not isinstance(payload, dict):
+        return None
+    return payload
+
+
+def _jwt_claims_ok(payload: dict[str, Any], issuer: str) -> dict[str, Any] | None:
+    exp = payload.get("exp")
+    if exp is None:
+        return None
+    try:
+        if int(exp) < int(time.time()):
+            return None
+    except (TypeError, ValueError):
+        return None
+    if issuer and str(payload.get("iss") or "") != issuer:
+        return None
+    return payload
+
+
 def mint_session(
     config: AuthConfig, *, name: str, kind: str, ttl_s: int = _SESSION_TTL
 ) -> str:
-    secret = (config.bootstrap_token or config.admin_password).strip()
+    secret = _session_material(config)
     if not secret:
         raise ValueError("session signing key is not configured")
     exp = int(time.time()) + int(ttl_s)
@@ -184,34 +305,38 @@ def authenticate(raw: str, *, path: Path, bootstrap: str = "") -> Principal | No
 
 
 def authenticate_http(authorization: str, *, config: AuthConfig) -> Principal | None:
-    header = authorization.strip()
-    kind, _, rest = header.partition(" ")
-    if kind.lower() == "bearer":
-        token = rest.strip()
-        secret = (config.bootstrap_token or config.admin_password).strip()
-        session = _read_session(token, secret)
-        if session is not None:
-            return session
-        return authenticate(token, path=config.tokens_root, bootstrap=config.bootstrap_token)
-    if kind.lower() == "basic":
-        parsed = _parse_basic(rest.strip())
-        if parsed is None:
-            return None
-        user, password = parsed
-        expect = config.admin_user.strip() or "admin"
-        if not config.admin_password or not _const_eq(user, expect):
-            return None
-        if not _const_eq(password, config.admin_password):
-            return None
-        review_ok = not has_active_review_tokens(config.tokens_root)
-        return Principal(
-            name=expect,
-            role="admin",
-            kind="basic",
-            can_review=review_ok,
-            can_admin=True,
-        )
-    return None
+    try:
+        header = authorization.strip()
+        kind, _, rest = header.partition(" ")
+        if kind.lower() == "bearer":
+            token = rest.strip()
+            session = _read_session(token, _session_material(config))
+            if session is not None:
+                return session
+            return authenticate(
+                token, path=config.tokens_root, bootstrap=config.bootstrap_token
+            )
+        if kind.lower() == "basic":
+            parsed = _parse_basic(rest.strip())
+            if parsed is None:
+                return None
+            user, password = parsed
+            expect = config.admin_user.strip() or "admin"
+            if not config.admin_password or not _const_eq(user, expect):
+                return None
+            if not _const_eq(password, config.admin_password):
+                return None
+            review_ok = not has_active_review_tokens(config.tokens_root)
+            return Principal(
+                name=expect,
+                role="admin",
+                kind="basic",
+                can_review=review_ok,
+                can_admin=True,
+            )
+        return None
+    except (UnicodeError, ValueError, TypeError):
+        return None
 
 
 def login_password(config: AuthConfig, username: str, password: str) -> dict[str, Any] | None:
@@ -290,9 +415,12 @@ def _read_session(raw: str, secret: str) -> Principal | None:
     if len(parts) != 3 or parts[0] != "sgs" or not parts[1] or not parts[2]:
         return None
     payload_b64, given_mac = parts[1], parts[2]
-    expect = hmac.new(
-        _mac_key(secret.strip()), payload_b64.encode("ascii"), hashlib.sha256
-    ).hexdigest()
+    try:
+        expect = hmac.new(
+            _mac_key(secret.strip()), payload_b64.encode("ascii"), hashlib.sha256
+        ).hexdigest()
+    except UnicodeEncodeError:
+        return None
     if not hmac.compare_digest(expect, given_mac):
         return None
     pad = "=" * (-len(payload_b64) % 4)

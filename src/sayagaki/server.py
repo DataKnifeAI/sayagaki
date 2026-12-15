@@ -24,20 +24,18 @@ from sayagaki.tokens import (
     authenticate_http,
     create_token,
     has_stored_tokens,
+    jwt_claim_groups,
+    jwt_matches_user,
     list_tokens,
     login_password,
     login_sso,
     revoke_token,
+    verify_authentik_jwt,
 )
 
 MAX_BODY = 1_000_000
 _SLUG = re.compile(r"[^A-Za-z0-9._-]+")
 _ADMIN_HTML = Path(__file__).resolve().parent / "static" / "admin.html"
-
-
-def _authentik_jwt(raw: str) -> bool:
-    parts = raw.split(".")
-    return len(parts) == 3 and all(parts)
 
 
 def serve(host: str, port: int) -> int:
@@ -96,6 +94,9 @@ def _auth_config(state_root: Path) -> AuthConfig:
         tokens_root=state_root,
         authentik=flag in {"1", "true", "yes", "on"},
         authentik_group=os.environ.get("SAYAGAKI_AUTHENTIK_GROUP", "").strip(),
+        authentik_jwt_secret=os.environ.get("SAYAGAKI_AUTHENTIK_JWT_SECRET", "").strip(),
+        authentik_jwks=os.environ.get("SAYAGAKI_AUTHENTIK_JWKS", "").strip(),
+        authentik_issuer=os.environ.get("SAYAGAKI_AUTHENTIK_ISSUER", "").strip(),
     )
 
 
@@ -142,9 +143,13 @@ def _handler(settings: Settings, state_root: Path, auth: AuthConfig | str):
                         },
                     )
                     return
-                if not _authentik_jwt(jwt):
-                    self._send(401, {"error": "Authentik jwt missing"})
+                claims = verify_authentik_jwt(jwt, auth)
+                if claims is None or not jwt_matches_user(claims, username):
+                    self._send(401, {"error": "Authentik jwt is not verified"})
                     return
+                claim_groups = jwt_claim_groups(claims)
+                if claim_groups is not None:
+                    groups = claim_groups
                 if not auth.authentik_group.strip():
                     self._send(401, {"error": "Authentik group is not configured"})
                     return

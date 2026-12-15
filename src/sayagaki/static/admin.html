@@ -167,8 +167,13 @@
           btn.className = "danger";
           btn.textContent = "Revoke";
           btn.onclick = async () => {
-            await api("/v1/tokens/" + item.id, { method: "DELETE" });
-            await refresh();
+            try {
+              await api("/v1/tokens/" + item.id, { method: "DELETE" });
+              await refresh();
+            } catch (err) {
+              onceEl.classList.remove("hidden");
+              onceEl.textContent = err.message;
+            }
           };
           td.appendChild(btn);
         } else {

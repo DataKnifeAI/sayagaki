@@ -6,6 +6,7 @@ from pathlib import Path
 
 from sayagaki.config import Settings
 from sayagaki.server import AuthConfig, _handler
+from sso_jwt import JWT_HMAC, hs256_jwt
 
 
 def _settings(tmp_path: Path) -> Settings:
@@ -25,7 +26,9 @@ def _settings(tmp_path: Path) -> Settings:
 
 
 def _auth(tmp_path: Path) -> AuthConfig:
-    return AuthConfig("root-token", "admin", "admin-secret", tmp_path, True, "sayagaki-admin")
+    return AuthConfig(
+        "root-token", "admin", "admin-secret", tmp_path, True, "sayagaki-admin", JWT_HMAC
+    )
 
 
 def _start(tmp_path: Path) -> tuple[ThreadingHTTPServer, HTTPConnection]:
@@ -100,7 +103,7 @@ def test_sso_html_callback_stores_session(tmp_path: Path) -> None:
                 "Accept": "text/html",
                 "X-authentik-username": "lee",
                 "X-authentik-groups": "sayagaki-admin",
-                "X-authentik-jwt": "header.payload.signature",
+                "X-authentik-jwt": hs256_jwt("lee"),
             },
         )
         assert status == 200
@@ -125,7 +128,7 @@ def test_sso_html_does_not_embed_raw_username_markup(tmp_path: Path) -> None:
                 "Accept": "text/html",
                 "X-authentik-username": "</script><img src=x>",
                 "X-authentik-groups": "sayagaki-admin",
-                "X-authentik-jwt": "header.payload.signature",
+                "X-authentik-jwt": hs256_jwt("</script><img src=x>"),
             },
         )
         assert status == 200

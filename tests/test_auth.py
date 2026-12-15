@@ -8,6 +8,7 @@ from pathlib import Path
 from sayagaki.config import Settings
 from sayagaki.server import AuthConfig, _handler
 from sayagaki.tokens import authenticate, create_token
+from sso_jwt import JWT_HMAC, hs256_jwt
 
 
 def _settings(tmp_path: Path) -> Settings:
@@ -35,7 +36,7 @@ def _auth(
     authentik_group: str = "sayagaki-admin",
 ) -> AuthConfig:
     return AuthConfig(
-        bootstrap, "admin", password, tmp_path, authentik, authentik_group
+        bootstrap, "admin", password, tmp_path, authentik, authentik_group, JWT_HMAC
     )
 
 
@@ -183,6 +184,28 @@ def test_basic_auth_admin_can_login_and_mint(tmp_path: Path) -> None:
         server.server_close()
 
 
+def test_forged_authentik_headers_do_not_mint_admin(tmp_path: Path) -> None:
+    server, conn = _start(tmp_path)
+    try:
+        status, payload = _json(
+            conn,
+            "GET",
+            "/v1/auth/sso",
+            headers={
+                "X-authentik-username": "lee",
+                "X-authentik-name": "Lee",
+                "X-authentik-groups": "sayagaki-admin",
+                "X-authentik-jwt": "header.payload.signature",
+            },
+        )
+        assert status == 401
+        assert "jwt" in payload["error"].lower()
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+
+
 def test_authentik_sso_mints_an_admin_session(tmp_path: Path) -> None:
     server, conn = _start(tmp_path)
     try:
@@ -197,7 +220,7 @@ def test_authentik_sso_mints_an_admin_session(tmp_path: Path) -> None:
                 "X-authentik-username": "lee",
                 "X-authentik-name": "Lee",
                 "X-authentik-groups": "sayagaki-admin",
-                "X-authentik-jwt": "header.payload.signature",
+                "X-authentik-jwt": hs256_jwt("lee"),
             },
         )
         assert status == 200
@@ -277,7 +300,7 @@ def test_authentik_sso_requires_configured_group(tmp_path: Path) -> None:
             headers={
                 "X-authentik-username": "lee",
                 "X-authentik-groups": "users",
-                "X-authentik-jwt": "header.payload.signature",
+                "X-authentik-jwt": hs256_jwt("lee", "users"),
             },
         )
         assert status == 401
@@ -289,7 +312,7 @@ def test_authentik_sso_requires_configured_group(tmp_path: Path) -> None:
             headers={
                 "X-authentik-username": "lee",
                 "X-authentik-groups": "users|sayagaki-admin",
-                "X-authentik-jwt": "header.payload.signature",
+                "X-authentik-jwt": hs256_jwt("lee", ["users", "sayagaki-admin"]),
             },
         )
         assert status == 200
@@ -310,7 +333,7 @@ def test_authentik_sso_requires_jwt_and_group_config(tmp_path: Path) -> None:
             headers={
                 "X-authentik-username": "lee",
                 "X-authentik-groups": "sayagaki-admin",
-                "X-authentik-jwt": "header.payload.signature",
+                "X-authentik-jwt": hs256_jwt("lee"),
             },
         )
         assert status == 401
@@ -332,6 +355,79 @@ def test_authentik_sso_requires_jwt_and_group_config(tmp_path: Path) -> None:
         )
         assert status == 401
         assert "jwt" in missing["error"].lower()
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_sso_username_must_match_jwt(tmp_path: Path) -> None:
+    server, conn = _start(tmp_path)
+    try:
+        status, payload = _json(
+            conn,
+            "GET",
+            "/v1/auth/sso",
+            headers={
+                "X-authentik-username": "attacker",
+                "X-authentik-groups": "sayagaki-admin",
+                "X-authentik-jwt": hs256_jwt("lee"),
+            },
+        )
+        assert status == 401
+        assert "jwt" in payload["error"].lower()
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_sso_mints_session_without_bootstrap(tmp_path: Path) -> None:
+    server, conn = _start(
+        tmp_path,
+        AuthConfig("", "admin", "", tmp_path, True, "sayagaki-admin", JWT_HMAC),
+    )
+    try:
+        status, sso = _json(
+            conn,
+            "GET",
+            "/v1/auth/sso",
+            headers={
+                "X-authentik-username": "lee",
+                "X-authentik-groups": "sayagaki-admin",
+                "X-authentik-jwt": hs256_jwt("lee"),
+            },
+        )
+        assert status == 200
+        assert (tmp_path / "session.key").is_file()
+        principal = authenticate(sso["token"], path=tmp_path, bootstrap="")
+        assert principal is None
+        status, listed = _json(
+            conn,
+            "GET",
+            "/v1/tokens",
+            headers={"Authorization": f"Bearer {sso['token']}"},
+        )
+        assert status == 200
+        assert listed == []
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_non_ascii_authorization_is_unauthorized(tmp_path: Path) -> None:
+    server, conn = _start(tmp_path)
+    try:
+        status, payload = _json(
+            conn,
+            "POST",
+            "/v1/review",
+            body=_review_body(),
+            headers={"Authorization": "Bearer sgs.caf\xe9.deadbeef"},
+        )
+        assert status == 401
+        assert "error" in payload
     finally:
         conn.close()
         server.shutdown()
