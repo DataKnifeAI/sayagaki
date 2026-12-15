@@ -1,0 +1,290 @@
+import json
+import threading
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+from sayagaki.config import Settings
+from sayagaki.server import AuthConfig, _handler
+from sayagaki.spend import record_review
+from sayagaki.store import save_state
+from sso_jwt import JWT_HMAC
+
+
+def _settings(tmp_path: Path) -> Settings:
+    return Settings(
+        api_key="",
+        base_url="http://example.invalid/v1",
+        scout_a="scout-a",
+        scout_b="scout-b",
+        adjudicator="judge",
+        effort="low",
+        timeout_s=5,
+        max_diff_chars=4000,
+        max_rounds=2,
+        repo=tmp_path,
+        state_dir=tmp_path,
+        max_reviews_per_hour=24,
+        max_reviews_per_pr_per_hour=4,
+        max_reviews_per_repo_per_day=0,
+    )
+
+
+def _auth(tmp_path: Path) -> AuthConfig:
+    return AuthConfig(
+        "root-token", "admin", "admin-secret", tmp_path, True, "sayagaki-admin", JWT_HMAC
+    )
+
+
+def _start(tmp_path: Path) -> tuple[ThreadingHTTPServer, HTTPConnection]:
+    handler = _handler(_settings(tmp_path), tmp_path, _auth(tmp_path))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    return server, HTTPConnection(host, port, timeout=5)
+
+
+def _read(
+    conn: HTTPConnection,
+    method: str,
+    path: str,
+    *,
+    headers: dict | None = None,
+    body: dict | None = None,
+) -> tuple[int, str, str]:
+    payload = json.dumps(body).encode("utf-8") if body is not None else None
+    hdrs = dict(headers or {})
+    if body is not None:
+        hdrs["Content-Type"] = "application/json"
+    conn.request(method, path, body=payload, headers=hdrs)
+    response = conn.getresponse()
+    raw = response.read().decode("utf-8")
+    return response.status, response.getheader("Content-Type") or "", raw
+
+
+def _admin(conn: HTTPConnection, method: str, path: str, body: dict | None = None):
+    return _read(conn, method, path, headers={"Authorization": "Bearer root-token"}, body=body)
+
+
+def test_reviews_require_admin(tmp_path: Path) -> None:
+    server, conn = _start(tmp_path)
+    try:
+        status, _, raw = _read(conn, "GET", "/v1/reviews")
+        assert status == 401
+        assert "unauthorized" in raw
+        status, _, raw = _read(
+            conn, "GET", "/v1/reviews", headers={"Authorization": "Bearer not-a-token"}
+        )
+        assert status == 401
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_reviews_list_active_and_complete(tmp_path: Path) -> None:
+    save_state(
+        tmp_path / "DataKnifeAI-sayagaki" / "state.json",
+        {
+            "reviews": {
+                "topic|origin/main": {
+                    "rounds": 1,
+                    "last_head": "abc123",
+                    "verdict": "request_changes",
+                    "summary": "secret in app.py",
+                    "coverage_complete": True,
+                    "findings": [
+                        {"fingerprint": "fp1", "blocking": True, "title": "secret"},
+                        {"fingerprint": "fp2", "blocking": False, "title": "style"},
+                    ],
+                    "calls": [
+                        {
+                            "role": "scout_a",
+                            "ok": True,
+                            "latency_ms": 10,
+                            "cost_usd": 0.01,
+                            "prompt_tokens": 100,
+                            "completion_tokens": 20,
+                        }
+                    ],
+                }
+            }
+        },
+    )
+    save_state(
+        tmp_path / "__advisory__" / "local" / "state.json",
+        {
+            "reviews": {
+                "work|main": {
+                    "rounds": 2,
+                    "last_head": "def456",
+                    "verdict": "comment",
+                    "summary": "in progress",
+                    "coverage_complete": False,
+                    "findings": [],
+                    "calls": [],
+                }
+            }
+        },
+    )
+    server, conn = _start(tmp_path)
+    try:
+        status, content_type, raw = _admin(conn, "GET", "/v1/reviews")
+        assert status == 200
+        assert "json" in content_type
+        payload = json.loads(raw)
+        assert payload["counts"]["total"] == 2
+        assert payload["counts"]["active"] == 1
+        assert payload["counts"]["complete"] == 0
+        assert payload["counts"]["blocked"] == 1
+        by_status = {item["status"]: item for item in payload["reviews"]}
+        blocked = by_status["blocked"]
+        assert blocked["repository"] == "DataKnifeAI-sayagaki"
+        assert blocked["channel"] == "github"
+        assert blocked["branch"] == "topic"
+        assert blocked["blocking"] == 1
+        assert blocked["cost_usd"] == 0.01
+        active = by_status["active"]
+        assert active["channel"] == "advisory"
+        assert active["coverage_complete"] is False
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_metrics_sum_spend_and_receipt_cost(tmp_path: Path) -> None:
+    save_state(
+        tmp_path / "DataKnifeAI-sayagaki" / "state.json",
+        {
+            "reviews": {
+                "topic|origin/main": {
+                    "rounds": 1,
+                    "last_head": "abc123",
+                    "verdict": "comment",
+                    "coverage_complete": True,
+                    "findings": [],
+                    "calls": [
+                        {
+                            "ok": True,
+                            "latency_ms": 20,
+                            "cost_usd": 0.02,
+                            "prompt_tokens": 50,
+                            "completion_tokens": 10,
+                        },
+                        {
+                            "ok": False,
+                            "latency_ms": 5,
+                            "cost_usd": 0.0,
+                            "prompt_tokens": 0,
+                            "completion_tokens": 0,
+                        },
+                    ],
+                }
+            }
+        },
+    )
+    record_review(
+        tmp_path / "spend.json",
+        repository="DataKnifeAI/sayagaki",
+        head_sha="abc123",
+        channel="github",
+        pr_key="pr:5",
+    )
+    server, conn = _start(tmp_path)
+    try:
+        status, _, raw = _admin(conn, "GET", "/v1/metrics")
+        assert status == 200
+        payload = json.loads(raw)
+        assert payload["totals"]["reviews"] == 1
+        assert payload["totals"]["cost_usd"] == 0.02
+        assert payload["totals"]["calls"] == 2
+        assert payload["totals"]["ok_calls"] == 1
+        assert payload["efficiency"]["call_ok_rate"] == 0.5
+        assert payload["efficiency"]["coverage_rate"] == 1.0
+        assert payload["spend"]["hour_used"] >= 1
+        assert payload["spend"]["hour_limit"] == 24
+        assert payload["hourly"]
+        assert payload["by_repo"][0]["repository"] == "DataKnifeAI-sayagaki"
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_config_patch_updates_runtime_models(tmp_path: Path) -> None:
+    server, conn = _start(tmp_path)
+    try:
+        status, _, raw = _admin(conn, "GET", "/v1/config")
+        assert status == 200
+        current = json.loads(raw)
+        assert current["scout_a"] == "scout-a"
+        assert current["max_reviews_per_hour"] == 24
+        assert "api_key" not in current
+        status, _, raw = _admin(
+            conn,
+            "PATCH",
+            "/v1/config",
+            {
+                "scout_a": "z-ai/glm-5.3-flash",
+                "max_reviews_per_hour": 12,
+                "effort": "medium",
+            },
+        )
+        assert status == 200
+        updated = json.loads(raw)
+        assert updated["scout_a"] == "z-ai/glm-5.3-flash"
+        assert updated["max_reviews_per_hour"] == 12
+        status, _, raw = _read(conn, "GET", "/v1/status")
+        assert json.loads(raw)["models"]["scout_a"] == "z-ai/glm-5.3-flash"
+        status, _, raw = _admin(conn, "GET", "/v1/config")
+        assert json.loads(raw)["effort"] == "medium"
+        status, _, raw = _admin(conn, "PATCH", "/v1/config", {"api_key": "sk-secret"})
+        assert status == 400
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_invalid_overlay_does_not_poison_runtime(tmp_path: Path) -> None:
+    (tmp_path / "config.json").write_text(
+        json.dumps({"scout_a": "z-ai/glm-5.3-flash", "max_rounds": "x", "timeout_s": None}),
+        encoding="utf-8",
+    )
+    server, conn = _start(tmp_path)
+    try:
+        status, _, raw = _admin(conn, "GET", "/v1/config")
+        assert status == 200
+        payload = json.loads(raw)
+        assert payload["scout_a"] == "z-ai/glm-5.3-flash"
+        assert payload["max_rounds"] == 2
+        assert payload["timeout_s"] == 5
+        status, _, raw = _read(conn, "GET", "/v1/status")
+        assert status == 200
+        assert json.loads(raw)["models"]["scout_a"] == "z-ai/glm-5.3-flash"
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_admin_html_has_dashboard_metrics_and_config_tabs(tmp_path: Path) -> None:
+    server, conn = _start(tmp_path)
+    try:
+        status, _, body = _read(conn, "GET", "/admin")
+        assert status == 200
+        assert 'data-tab="dashboard"' in body
+        assert 'data-tab="metrics"' in body
+        assert 'data-tab="config"' in body
+        assert "/v1/reviews" in body
+        assert "/v1/metrics" in body
+        assert "/v1/config" in body
+        assert 'id="review-rows"' in body
+        assert 'id="metrics-charts"' in body
+        assert 'id="config-form"' in body
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()

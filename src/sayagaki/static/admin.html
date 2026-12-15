@@ -267,6 +267,30 @@
       content: ""; flex: 1; height: 1px; background: var(--line);
     }
     .err { color: var(--ember); min-height: 1.1em; margin: 0; font-size: .88rem; font-weight: 600; }
+    .pill {
+      display: inline-block;
+      font-size: .7rem;
+      font-weight: 700;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+      padding: .15rem .45rem;
+      border-radius: .25rem;
+      background: var(--moss-soft);
+      color: var(--moss);
+    }
+    .pill.active { background: rgba(181,74,40,.12); color: var(--ember); }
+    .pill.blocked { background: var(--ember); color: #fff; }
+    .charts { display: grid; gap: .75rem; margin: 0 0 1rem; }
+    .chart {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: .55rem;
+      padding: .85rem 1rem 1rem;
+    }
+    .chart h2 { margin: 0 0 .65rem; font-family: var(--font-display); font-size: 1.05rem; }
+    .chart svg { display: block; width: 100%; height: 8.5rem; }
+    .empty { color: var(--muted); font-size: .92rem; margin: .4rem 0 0; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     @media (max-width: 40rem) {
       .hero { min-height: 12.5rem; }
       .hero h1 { font-size: 1.7rem; }
@@ -290,21 +314,90 @@
   </svg>
   <main>
     <nav class="trail" id="nav" role="tablist">
-      <button type="button" role="tab" data-tab="overview" aria-selected="true">Overview</button>
+      <button type="button" role="tab" data-tab="dashboard" aria-selected="true">Dashboard</button>
+      <button type="button" role="tab" data-tab="metrics" aria-selected="false">Metrics</button>
+      <button type="button" role="tab" data-tab="config" aria-selected="false">Config</button>
       <button type="button" role="tab" data-tab="tokens" aria-selected="false">Tokens</button>
     </nav>
-    <section id="tab-overview" class="panel active" role="tabpanel">
-      <p class="lede">Ops console for this review cluster — models, replicas, and caller tokens.</p>
+    <section id="tab-dashboard" class="panel active" role="tabpanel">
+      <p class="lede">Every stored appraisal on this cluster — active, complete, and blocked.</p>
       <div class="stats">
+        <div class="stat"><span>Active</span><b id="stat-active">—</b></div>
+        <div class="stat"><span>Complete</span><b id="stat-complete">—</b></div>
+        <div class="stat"><span>Blocked</span><b id="stat-blocked">—</b></div>
+        <div class="stat"><span>Admissions / hour</span><b id="stat-hour">—</b></div>
         <div class="stat"><span>Scout A</span><b id="stat-scout-a">—</b></div>
         <div class="stat"><span>Scout B</span><b id="stat-scout-b">—</b></div>
         <div class="stat"><span>Adjudicator</span><b id="stat-judge">—</b></div>
         <div class="stat"><span>Replicas</span><b id="stat-replicas">—</b></div>
       </div>
       <div class="group">
-        <h2>Reviewers</h2>
+        <h2>Reviews</h2>
         <p class="hint" id="models">Loading…</p>
+        <table>
+          <thead>
+            <tr>
+              <th>Status</th><th>Repository</th><th>Branch</th><th>Verdict</th>
+              <th class="num">Rounds</th><th class="num">Cost</th><th>Summary</th>
+            </tr>
+          </thead>
+          <tbody id="review-rows"></tbody>
+        </table>
       </div>
+    </section>
+    <section id="tab-metrics" class="panel" role="tabpanel">
+      <p class="lede">Receipt cost is stored call usage. Admission caps count reviews, not dollars.</p>
+      <div class="stats">
+        <div class="stat"><span>Reviews</span><b id="m-reviews">—</b></div>
+        <div class="stat"><span>Receipt cost</span><b id="m-cost">—</b></div>
+        <div class="stat"><span>Call ok rate</span><b id="m-ok">—</b></div>
+        <div class="stat"><span>Coverage</span><b id="m-cover">—</b></div>
+        <div class="stat"><span>Avg latency</span><b id="m-lat">—</b></div>
+        <div class="stat"><span>Cost / review</span><b id="m-cpr">—</b></div>
+        <div class="stat"><span>Hour used / cap</span><b id="m-spend">—</b></div>
+        <div class="stat"><span>Tokens</span><b id="m-tokens">—</b></div>
+      </div>
+      <div class="charts" id="metrics-charts">
+        <div class="chart">
+          <h2>Admissions by hour</h2>
+          <div id="chart-hourly"></div>
+        </div>
+        <div class="chart">
+          <h2>Receipt cost by repository</h2>
+          <div id="chart-repo"></div>
+        </div>
+      </div>
+    </section>
+    <section id="tab-config" class="panel" role="tabpanel">
+      <p class="lede">Runtime overlay on the review volume. Model key stays in the cluster Secret.</p>
+      <form id="config-form" class="group">
+        <h2>Reviewers</h2>
+        <label>Scout A <input name="scout_a" required></label>
+        <label>Scout B <input name="scout_b" required></label>
+        <label>Adjudicator <input name="adjudicator" required></label>
+        <label>Effort
+          <select name="effort">
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+          </select>
+        </label>
+        <h2>Limits</h2>
+        <div class="row">
+          <label>Timeout (s) <input name="timeout_s" type="number" min="1" step="1" required></label>
+          <label>Max diff chars <input name="max_diff_chars" type="number" min="1" required></label>
+          <label>Max rounds <input name="max_rounds" type="number" min="1" required></label>
+        </div>
+        <div class="row">
+          <label>Reviews / hour <input name="max_reviews_per_hour" type="number" min="1" required></label>
+          <label>Reviews / PR / hour <input name="max_reviews_per_pr_per_hour" type="number" min="1" required></label>
+          <label>Reviews / repo / day (0 off) <input name="max_reviews_per_repo_per_day" type="number" min="0" required></label>
+        </div>
+        <div class="row">
+          <button class="primary" type="submit">Save config</button>
+        </div>
+        <p id="config-flash" class="flash hidden"></p>
+      </form>
     </section>
     <section id="tab-tokens" class="panel" role="tabpanel">
       <div class="group">
@@ -367,8 +460,33 @@
     const modelsEl = document.getElementById("models");
     const whoEl = document.getElementById("who");
     const signoutEl = document.getElementById("signout");
+    const reviewRows = document.getElementById("review-rows");
+    const configForm = document.getElementById("config-form");
+    const configFlash = document.getElementById("config-flash");
 
     function token() { return localStorage.getItem(KEY) || ""; }
+
+    function money(value) {
+      return "$" + (Number(value) || 0).toFixed(4);
+    }
+    function pct(value) {
+      return Math.round((Number(value) || 0) * 100) + "%";
+    }
+    function barChart(rows, valueKey, color) {
+      if (!rows || !rows.length) return '<p class="empty">No data yet.</p>';
+      const max = Math.max(1, ...rows.map((row) => Number(row[valueKey]) || 0));
+      const w = 640, h = 136, pad = 18, gap = 6;
+      const bw = Math.max(8, (w - pad * 2 - gap * (rows.length - 1)) / rows.length);
+      const bars = rows.map((row, i) => {
+        const v = Number(row[valueKey]) || 0;
+        const bh = (v / max) * (h - 36);
+        const x = pad + i * (bw + gap);
+        const y = h - 20 - bh;
+        return '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + bw.toFixed(1) +
+          '" height="' + Math.max(bh, 1).toFixed(1) + '" fill="' + color + '" rx="2"/>';
+      }).join("");
+      return '<svg viewBox="0 0 ' + w + ' ' + h + '" role="img">' + bars + '</svg>';
+    }
 
     function paintStatus(status) {
       const m = status.models || {};
@@ -379,6 +497,69 @@
       const replica = status.replicas ? status.replicas + " replicas · " : "";
       modelsEl.textContent = replica + [m.scout_a, m.scout_b, m.adjudicator].filter(Boolean).join(" · ");
       document.getElementById("sso").classList.toggle("hidden", !(status.methods || []).includes("authentik"));
+    }
+
+    function paintReviews(payload) {
+      const counts = payload.counts || {};
+      document.getElementById("stat-active").textContent = counts.active ?? "0";
+      document.getElementById("stat-complete").textContent = counts.complete ?? "0";
+      document.getElementById("stat-blocked").textContent = counts.blocked ?? "0";
+      reviewRows.innerHTML = "";
+      (payload.reviews || []).forEach((item) => {
+        const tr = document.createElement("tr");
+        const status = document.createElement("td");
+        const pill = document.createElement("span");
+        pill.className = "pill " + (item.status || "complete");
+        pill.textContent = item.status || "";
+        status.appendChild(pill);
+        const cells = [
+          item.repository + (item.channel === "advisory" ? " (advisory)" : ""),
+          item.branch,
+          item.verdict,
+        ].map((value) => {
+          const td = document.createElement("td");
+          td.textContent = value || "";
+          return td;
+        });
+        const rounds = document.createElement("td");
+        rounds.className = "num";
+        rounds.textContent = String(item.rounds || 0);
+        const cost = document.createElement("td");
+        cost.className = "num";
+        cost.textContent = money(item.cost_usd);
+        const summary = document.createElement("td");
+        summary.textContent = item.summary || "";
+        tr.appendChild(status);
+        cells.forEach((cell) => tr.appendChild(cell));
+        tr.appendChild(rounds);
+        tr.appendChild(cost);
+        tr.appendChild(summary);
+        reviewRows.appendChild(tr);
+      });
+    }
+
+    function paintMetrics(payload) {
+      const t = payload.totals || {};
+      const e = payload.efficiency || {};
+      const s = payload.spend || {};
+      document.getElementById("stat-hour").textContent = (s.hour_used || 0) + " / " + (s.hour_limit || 0);
+      document.getElementById("m-reviews").textContent = t.reviews ?? "0";
+      document.getElementById("m-cost").textContent = money(t.cost_usd);
+      document.getElementById("m-ok").textContent = pct(e.call_ok_rate);
+      document.getElementById("m-cover").textContent = pct(e.coverage_rate);
+      document.getElementById("m-lat").textContent = Math.round(e.avg_latency_ms || 0) + " ms";
+      document.getElementById("m-cpr").textContent = money(e.cost_per_review);
+      document.getElementById("m-spend").textContent = (s.hour_used || 0) + " / " + (s.hour_limit || 0);
+      document.getElementById("m-tokens").textContent = t.tokens ?? "0";
+      document.getElementById("chart-hourly").innerHTML = barChart(payload.hourly || [], "count", "#b54a28");
+      document.getElementById("chart-repo").innerHTML = barChart(payload.by_repo || [], "cost_usd", "#3d6b4f");
+    }
+
+    function paintConfig(cfg) {
+      Array.from(configForm.elements).forEach((el) => {
+        if (!el.name || !(el.name in cfg)) return;
+        el.value = cfg[el.name];
+      });
     }
 
     async function api(path, opts = {}) {
@@ -397,7 +578,15 @@
       const status = await api("/v1/status");
       paintStatus(status);
       if (!token()) return;
-      const rows = await api("/v1/tokens");
+      const [rows, reviews, stats, cfg] = await Promise.all([
+        api("/v1/tokens"),
+        api("/v1/reviews"),
+        api("/v1/metrics"),
+        api("/v1/config"),
+      ]);
+      paintReviews(reviews);
+      paintMetrics(stats);
+      paintConfig(cfg);
       tokensEl.innerHTML = "";
       (rows || []).forEach((item) => {
         const tr = document.createElement("tr");
@@ -490,6 +679,30 @@
       catch (err) {
         localStorage.removeItem(KEY);
         errorEl.textContent = err.message;
+      }
+    };
+    configForm.onsubmit = async (event) => {
+      event.preventDefault();
+      configFlash.classList.add("hidden");
+      const data = new FormData(event.target);
+      const numbers = new Set([
+        "timeout_s", "max_diff_chars", "max_rounds",
+        "max_reviews_per_hour", "max_reviews_per_pr_per_hour",
+        "max_reviews_per_repo_per_day",
+      ]);
+      const payload = {};
+      data.forEach((value, key) => {
+        payload[key] = numbers.has(key) ? Number(value) : String(value);
+      });
+      try {
+        const saved = await api("/v1/config", { method: "PATCH", body: JSON.stringify(payload) });
+        paintConfig(saved);
+        configFlash.classList.remove("hidden");
+        configFlash.textContent = "Saved. New reviews use this overlay.";
+        paintStatus(await api("/v1/status"));
+      } catch (err) {
+        configFlash.classList.remove("hidden");
+        configFlash.textContent = err.message;
       }
     };
     document.getElementById("mint").onsubmit = async (event) => {

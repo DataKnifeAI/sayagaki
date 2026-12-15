@@ -12,6 +12,13 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from sayagaki.config import Settings, load_settings
+from sayagaki.console import (
+    list_reviews,
+    metrics,
+    patch_overlay,
+    public_config,
+    runtime_settings,
+)
 from sayagaki.diff import diff_from_text
 from sayagaki.llm import HttpChatClient
 from sayagaki.report import render_json, render_markdown
@@ -122,7 +129,22 @@ def _handler(settings: Settings, state_root: Path, auth: AuthConfig | str):
                 self._send(200, {"ok": True})
                 return
             if path in {"/v1/auth/status", "/v1/status"}:
-                self._send(200, _public_status(settings, auth))
+                self._send(200, _public_status(self._runtime(), auth))
+                return
+            if path == "/v1/reviews":
+                if self._require_admin() is None:
+                    return
+                self._send(200, list_reviews(state_root))
+                return
+            if path == "/v1/metrics":
+                if self._require_admin() is None:
+                    return
+                self._send(200, metrics(state_root, self._runtime()))
+                return
+            if path == "/v1/config":
+                if self._require_admin() is None:
+                    return
+                self._send(200, public_config(self._runtime()))
                 return
             if path == "/v1/auth/sso":
                 if not auth.authentik:
@@ -172,7 +194,7 @@ def _handler(settings: Settings, state_root: Path, auth: AuthConfig | str):
                     return
                 raw_query = parse_qs(urlparse(self.path).query)
                 params = {key: values[0] for key, values in raw_query.items() if values}
-                status, body, content_type = replay_request(settings, state_root, params)
+                status, body, content_type = replay_request(self._runtime(), state_root, params)
                 self._send_raw(status, body, content_type)
                 return
             self._send(404, {"error": "not found"})
@@ -224,8 +246,25 @@ def _handler(settings: Settings, state_root: Path, auth: AuthConfig | str):
             payload = self._read_json()
             if payload is None:
                 return
-            status, body, content_type = review_request(settings, state_root, payload)
+            status, body, content_type = review_request(self._runtime(), state_root, payload)
             self._send_raw(status, body, content_type)
+
+        def do_PATCH(self) -> None:  # noqa: N802
+            path = urlparse(self.path).path
+            if path != "/v1/config":
+                self._send(404, {"error": "not found"})
+                return
+            if self._require_admin() is None:
+                return
+            payload = self._read_json()
+            if payload is None:
+                return
+            try:
+                patch_overlay(state_root, payload)
+            except ValueError as exc:
+                self._send(400, {"error": str(exc)})
+                return
+            self._send(200, public_config(self._runtime()))
 
         def do_DELETE(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
@@ -240,6 +279,9 @@ def _handler(settings: Settings, state_root: Path, auth: AuthConfig | str):
                 self._send(404, {"error": "token not found"})
                 return
             self._send(200, {"id": token_id, "revoked": True})
+
+        def _runtime(self) -> Settings:
+            return runtime_settings(settings, state_root)
 
         def _principal(self) -> Principal | None:
             return authenticate_http(self.headers.get("Authorization", ""), config=auth)
