@@ -4,115 +4,353 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sayagaki</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700;800&family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
     :root {
-      --bg: #101014;
-      --card: #1a1a22;
-      --fg: #ecece8;
-      --muted: #9a9a94;
-      --line: #2e2e38;
-      --accent: #c4a574;
-      --danger: #d46a6a;
+      --bone: #e6e2d6;
+      --mist: #f2efe6;
+      --paper: #faf7f0;
+      --ash: #2a3238;
+      --slate: #3d4850;
+      --muted: #5c6870;
+      --ember: #b54a28;
+      --ember-hot: #d46238;
+      --moss: #3d6b4f;
+      --moss-soft: #dce8df;
+      --line: rgba(42,50,56,.14);
+      --veil: rgba(20,28,32,.62);
+      --font-display: "Sora", "Segoe UI", sans-serif;
+      --font-body: "Source Sans 3", "Segoe UI", sans-serif;
     }
     * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
     body {
       margin: 0;
-      font: 15px/1.45 ui-sans-serif, system-ui, sans-serif;
-      background: var(--bg);
-      color: var(--fg);
+      font-family: var(--font-body);
+      font-size: 1.05rem;
+      line-height: 1.5;
+      color: var(--ash);
+      background:
+        radial-gradient(ellipse 70% 36% at 8% -8%, rgba(181,74,40,.10), transparent 52%),
+        radial-gradient(ellipse 48% 28% at 100% 4%, rgba(61,107,79,.10), transparent 48%),
+        var(--bone);
     }
-    header, main { max-width: 880px; margin: 0 auto; padding: 1.25rem 1rem; }
-    header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
-    h1 { font-size: 1.15rem; font-weight: 600; margin: 0; }
-    h2 { font-size: 0.95rem; font-weight: 600; margin: 1.5rem 0 0.6rem; }
-    .muted { color: var(--muted); }
-    button, input, select {
+    @keyframes rise {
+      from { opacity: 0; transform: translateY(.55rem); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .hero {
+      position: relative;
+      min-height: 15.5rem;
+      display: grid;
+      align-items: end;
+      overflow: hidden;
+      color: #f7f1e6;
+      background:
+        radial-gradient(ellipse 60% 80% at 12% 20%, rgba(181,74,40,.38), transparent 58%),
+        radial-gradient(ellipse 50% 70% at 92% 10%, rgba(61,107,79,.28), transparent 52%),
+        #2a3238;
+    }
+    .hero__veil {
+      position: absolute; inset: 0;
+      background:
+        linear-gradient(112deg, rgba(20,28,32,.78) 0%, rgba(20,28,32,.48) 42%, rgba(20,28,32,.12) 100%),
+        linear-gradient(180deg, rgba(20,28,32,.18) 0%, transparent 40%, rgba(20,28,32,.55) 100%);
+      pointer-events: none;
+    }
+    .hero__content {
+      position: relative; z-index: 2;
+      width: min(100% - 2.2rem, 60rem);
+      margin: 0 auto;
+      padding: 2.4rem 0 1.55rem;
+      display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem;
+      animation: rise .7s ease-out .1s both;
+    }
+    .hero h1 {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: clamp(1.85rem, 5.2vw, 2.85rem);
+      font-weight: 800;
+      letter-spacing: -0.035em;
+      line-height: 1;
+      color: var(--mist);
+      text-shadow: 0 2px 0 rgba(0,0,0,.2), 0 10px 28px rgba(0,0,0,.35);
+    }
+    .hero__sub {
+      margin: .45rem 0 0;
+      font-size: .92rem;
+      font-weight: 600;
+      color: rgba(242,239,230,.82);
+    }
+    .wave { display: block; width: 100%; height: 2.85rem; margin-top: -1px; }
+    .btn-logout {
+      flex: 0 0 auto;
+      appearance: none;
+      background: rgba(242,239,230,.14);
+      color: #f7f1e6;
+      border: 1px solid rgba(242,239,230,.42);
+      border-radius: .3rem;
+      padding: .48rem .85rem;
+      font: 700 .88rem var(--font-body);
+      cursor: pointer;
+    }
+    .btn-logout:hover { background: rgba(242,239,230,.28); }
+    .btn-logout.hidden { display: none; }
+    main {
+      max-width: 60rem;
+      margin: 0 auto;
+      padding: 1.05rem 1.1rem 3.8rem;
+      animation: rise .65s ease-out .18s both;
+    }
+    .trail {
+      display: flex; flex-wrap: wrap; gap: 0;
+      margin: 0 0 1.1rem;
+      border-bottom: 3px solid var(--slate);
+    }
+    .trail button {
+      appearance: none; border: 0; background: transparent;
+      font: 700 .9rem var(--font-display);
+      color: var(--muted);
+      padding: .55rem .9rem .45rem;
+      cursor: pointer;
+      border-bottom: 3px solid transparent;
+      margin-bottom: -3px;
+    }
+    .trail button[aria-selected="true"] {
+      color: var(--ember);
+      border-bottom-color: var(--ember-hot);
+      background: linear-gradient(180deg, transparent, rgba(181,74,40,.1));
+    }
+    .panel { display: none; }
+    .panel.active { display: block; animation: rise .35s ease-out; }
+    .lede { margin: 0 0 1rem; color: var(--muted); font-size: .95rem; max-width: 40rem; }
+    .group {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: .55rem;
+      padding: 1rem 1.1rem 1.1rem;
+      margin: 0 0 1rem;
+    }
+    .group h2 {
+      margin: 0 0 .35rem;
+      font-family: var(--font-display);
+      font-size: 1.05rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .hint { margin: 0 0 .75rem; font-size: .9rem; color: var(--muted); }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(12.5rem, 1fr));
+      gap: .75rem;
+      margin: 0 0 1rem;
+    }
+    .stat {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: .5rem;
+      padding: 1rem 1.05rem .95rem;
+      min-height: 5.6rem;
+    }
+    .stat b {
+      display: block;
+      font-family: var(--font-display);
+      font-size: clamp(1.05rem, 2vw, 1.35rem);
+      font-weight: 700;
+      line-height: 1.2;
+      color: var(--ember);
+      word-break: break-all;
+      margin-bottom: .35rem;
+    }
+    .stat span {
+      font-size: .72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: .05em;
+      color: var(--muted);
+    }
+    label {
+      display: block;
+      font-size: .75rem;
+      font-weight: 700;
+      color: var(--muted);
+      margin: .55rem 0 .2rem;
+    }
+    input, select {
+      width: 100%;
       font: inherit;
-      color: inherit;
-      background: var(--card);
+      padding: .48rem .58rem;
       border: 1px solid var(--line);
-      border-radius: 6px;
-      padding: 0.4rem 0.7rem;
+      background: #fff;
+      border-radius: .3rem;
+      color: var(--ash);
+      min-width: 0;
     }
-    button.primary { background: var(--accent); color: #1a140c; border-color: transparent; }
-    button.danger { color: var(--danger); }
-    button:disabled { opacity: 0.55; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
-    th, td { text-align: left; padding: 0.4rem 0.35rem; border-bottom: 1px solid var(--line); }
-    .overlay {
-      position: fixed; inset: 0; background: rgba(0,0,0,.55);
-      display: grid; place-items: center; padding: 1rem;
+    .row {
+      display: flex; flex-wrap: wrap; gap: .65rem;
+      align-items: end; margin: .85rem 0 0;
     }
-    .card {
-      width: min(420px, 100%);
-      background: var(--card);
+    .row label { flex: 1 1 10rem; margin: 0; }
+    button, a.btn {
+      cursor: pointer; border: 0; border-radius: .3rem;
+      padding: .48rem .85rem;
+      font: 700 .9rem var(--font-body);
+    }
+    button.primary { background: var(--ember); color: #fff; }
+    button.primary:hover { background: var(--ember-hot); }
+    button.danger {
+      background: #fff;
+      border: 1px solid rgba(181,74,40,.35);
+      color: var(--ember);
+    }
+    button.btn-ghost {
+      background: #fff;
       border: 1px solid var(--line);
-      border-radius: 10px;
-      padding: 1.2rem;
+      color: var(--ash);
     }
-    label { display: grid; gap: 0.25rem; margin: 0.55rem 0; font-size: 0.85rem; color: var(--muted); }
-    .row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: end; }
-    .flash { background: #2a2418; border: 1px solid var(--accent); padding: 0.7rem; border-radius: 8px; }
-    .err { color: var(--danger); }
-    code { font-family: ui-monospace, monospace; word-break: break-all; }
-    .hidden { display: none; }
+    button:disabled { opacity: .55; }
+    table {
+      width: 100%; border-collapse: collapse;
+      background: var(--paper); border: 1px solid var(--line);
+      border-radius: .4rem; overflow: hidden;
+    }
+    th, td { text-align: left; padding: .48rem .65rem; border-bottom: 1px solid var(--line); font-size: .92rem; }
+    th {
+      background: var(--moss-soft);
+      font-size: .72rem; text-transform: uppercase; letter-spacing: .04em;
+      font-family: var(--font-display); font-weight: 700; color: var(--moss);
+    }
+    code {
+      font-size: .86em;
+      background: rgba(181,74,40,.1);
+      padding: .05em .3em; border-radius: .2rem;
+      word-break: break-all;
+    }
+    .flash {
+      background: var(--moss-soft);
+      border: 1px solid rgba(61,107,79,.28);
+      padding: .7rem;
+      border-radius: .4rem;
+    }
+    .hidden { display: none !important; }
+    .login-overlay {
+      position: fixed; inset: 0; z-index: 80;
+      display: grid; place-items: center;
+      padding: 1.25rem;
+      background: var(--veil);
+    }
+    .login-card {
+      width: min(22rem, 100%);
+      display: flex; flex-direction: column; gap: .75rem;
+      padding: 1.25rem 1.35rem;
+      border-radius: .55rem;
+      background: var(--paper);
+      color: var(--ash);
+      border: 1px solid var(--line);
+      box-shadow: 0 18px 40px rgba(20,28,32,.28);
+    }
+    .login-title {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: 1.35rem;
+      font-weight: 700;
+    }
+    .login-lead { margin: 0; font-size: .82rem; line-height: 1.4; color: var(--muted); }
+    .login-sso { width: 100%; justify-content: center; }
+    .login-divider {
+      display: flex; align-items: center; gap: .65rem;
+      color: var(--muted); font-size: .68rem; letter-spacing: .06em; text-transform: uppercase;
+    }
+    .login-divider::before, .login-divider::after {
+      content: ""; flex: 1; height: 1px; background: var(--line);
+    }
+    .err { color: var(--ember); min-height: 1.1em; margin: 0; font-size: .88rem; font-weight: 600; }
+    @media (max-width: 40rem) {
+      .hero { min-height: 12.5rem; }
+      .hero h1 { font-size: 1.7rem; }
+    }
   </style>
 </head>
 <body>
-  <header>
-    <div>
-      <h1>Sayagaki</h1>
-      <p class="muted" id="who"></p>
+  <header class="hero">
+    <div class="hero__veil"></div>
+    <div class="hero__content">
+      <div>
+        <h1>Sayagaki</h1>
+        <p class="hero__sub" id="who">Review console</p>
+      </div>
+      <button type="button" id="signout" class="btn-logout hidden">Log out</button>
     </div>
-    <button type="button" id="signout" class="hidden">Sign out</button>
   </header>
+  <svg class="wave" viewBox="0 0 1440 72" preserveAspectRatio="none" aria-hidden="true">
+    <path d="M0 30 C240 68 460 6 720 36 C980 70 1220 10 1440 34 L1440 72 L0 72 Z" fill="#f2efe6"/>
+    <path d="M0 46 C200 16 420 64 720 42 C1040 18 1260 60 1440 44 L1440 72 L0 72 Z" fill="#e6e2d6" opacity="0.95"/>
+  </svg>
   <main>
-    <section id="status-card">
-      <h2>Reviewers</h2>
-      <p class="muted" id="models">Loading…</p>
+    <nav class="trail" id="nav" role="tablist">
+      <button type="button" role="tab" data-tab="overview" aria-selected="true">Overview</button>
+      <button type="button" role="tab" data-tab="tokens" aria-selected="false">Tokens</button>
+    </nav>
+    <section id="tab-overview" class="panel active" role="tabpanel">
+      <p class="lede">Ops console for this review cluster — models, replicas, and caller tokens.</p>
+      <div class="stats">
+        <div class="stat"><span>Scout A</span><b id="stat-scout-a">—</b></div>
+        <div class="stat"><span>Scout B</span><b id="stat-scout-b">—</b></div>
+        <div class="stat"><span>Adjudicator</span><b id="stat-judge">—</b></div>
+        <div class="stat"><span>Replicas</span><b id="stat-replicas">—</b></div>
+      </div>
+      <div class="group">
+        <h2>Reviewers</h2>
+        <p class="hint" id="models">Loading…</p>
+      </div>
     </section>
-    <section>
-      <h2>Caller tokens</h2>
-      <p class="muted">Mint a review token per caller. Plaintext is shown once.</p>
-      <form id="mint" class="row">
-        <label>Name <input name="name" required placeholder="github-org"></label>
-        <label>Role
-          <select name="role">
-            <option value="review">review</option>
-            <option value="admin">admin</option>
-          </select>
-        </label>
-        <label>Channel
-          <select name="channel">
-            <option value="github">github</option>
-            <option value="mcp">mcp</option>
-            <option value="advisory">advisory</option>
-          </select>
-        </label>
-        <button class="primary" type="submit">Mint</button>
-      </form>
-      <p id="once" class="flash hidden"></p>
-      <table>
-        <thead>
-          <tr><th>Name</th><th>Role</th><th>Channel</th><th>Prefix</th><th></th></tr>
-        </thead>
-        <tbody id="tokens"></tbody>
-      </table>
+    <section id="tab-tokens" class="panel" role="tabpanel">
+      <div class="group">
+        <h2>Caller tokens</h2>
+        <p class="hint">Mint a review token per caller. Plaintext is shown once. Do not copy the cluster bootstrap into GitHub or MCP.</p>
+        <form id="mint" class="row">
+          <label>Name <input name="name" required placeholder="github-org"></label>
+          <label>Role
+            <select name="role">
+              <option value="review">review</option>
+              <option value="admin">admin</option>
+            </select>
+          </label>
+          <label>Channel
+            <select name="channel">
+              <option value="github">github</option>
+              <option value="mcp">mcp</option>
+              <option value="advisory">advisory</option>
+            </select>
+          </label>
+          <button class="primary" type="submit">Mint</button>
+        </form>
+        <p id="once" class="flash hidden"></p>
+        <table>
+          <thead>
+            <tr><th>Name</th><th>Role</th><th>Channel</th><th>Prefix</th><th></th></tr>
+          </thead>
+          <tbody id="tokens"></tbody>
+        </table>
+      </div>
     </section>
   </main>
-  <div class="overlay" id="login" role="dialog" aria-modal="true" aria-label="Sign in">
-    <div class="card">
+  <div class="login-overlay" id="login" role="dialog" aria-modal="true" aria-label="Sign in">
+    <div class="login-card">
       <h2 class="login-title">Sign in</h2>
-      <p class="muted">Authentik SSO, admin password, or a bootstrap bearer.</p>
-      <button type="button" class="primary" id="sso" style="width:100%">Sign in with Authentik</button>
+      <p class="login-lead">Authentik SSO, admin password, or a bootstrap bearer.</p>
+      <button type="button" class="primary login-sso" id="sso">Sign in with Authentik</button>
+      <div class="login-divider">or</div>
       <form id="admin-login">
         <label>Username <input name="username" autocomplete="username" value="admin"></label>
         <label>Password <input name="password" type="password" autocomplete="current-password"></label>
-        <button type="submit">Admin sign in</button>
+        <div class="row"><button class="primary" type="submit">Admin sign in</button></div>
       </form>
       <form id="token-login">
         <label>API token <input name="token" type="password" autocomplete="off"></label>
-        <button type="submit">Use token</button>
+        <div class="row"><button class="btn-ghost" type="submit">Use token</button></div>
       </form>
       <p class="err" id="login-error"></p>
     </div>
@@ -132,6 +370,17 @@
 
     function token() { return localStorage.getItem(KEY) || ""; }
 
+    function paintStatus(status) {
+      const m = status.models || {};
+      document.getElementById("stat-scout-a").textContent = m.scout_a || "—";
+      document.getElementById("stat-scout-b").textContent = m.scout_b || "—";
+      document.getElementById("stat-judge").textContent = m.adjudicator || "—";
+      document.getElementById("stat-replicas").textContent = status.replicas || "—";
+      const replica = status.replicas ? status.replicas + " replicas · " : "";
+      modelsEl.textContent = replica + [m.scout_a, m.scout_b, m.adjudicator].filter(Boolean).join(" · ");
+      document.getElementById("sso").classList.toggle("hidden", !(status.methods || []).includes("authentik"));
+    }
+
     async function api(path, opts = {}) {
       const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
       const t = token();
@@ -146,10 +395,7 @@
 
     async function refresh() {
       const status = await api("/v1/status");
-      const m = status.models || {};
-      const replica = status.replicas ? status.replicas + " replicas · " : "";
-      modelsEl.textContent = replica + [m.scout_a, m.scout_b, m.adjudicator].filter(Boolean).join(" · ");
-      document.getElementById("sso").classList.toggle("hidden", !(status.methods || []).includes("authentik"));
+      paintStatus(status);
       if (!token()) return;
       const rows = await api("/v1/tokens");
       tokensEl.innerHTML = "";
@@ -195,14 +441,22 @@
           return;
         }
         const status = await fetch("/v1/status").then((r) => r.json());
-        const m = status.models || {};
-        modelsEl.textContent = [m.scout_a, m.scout_b, m.adjudicator].filter(Boolean).join(" · ");
-        document.getElementById("sso").classList.toggle("hidden", !(status.methods || []).includes("authentik"));
+        paintStatus(status);
       } catch (err) {
         errorEl.textContent = err.message;
       }
     }
 
+    document.getElementById("nav").onclick = (event) => {
+      const btn = event.target.closest("[data-tab]");
+      if (!btn) return;
+      document.querySelectorAll(".trail [role=tab]").forEach((tab) => {
+        tab.setAttribute("aria-selected", tab === btn ? "true" : "false");
+      });
+      document.querySelectorAll(".panel").forEach((panel) => {
+        panel.classList.toggle("active", panel.id === "tab-" + btn.dataset.tab);
+      });
+    };
     document.getElementById("sso").onclick = () => {
       const rd = encodeURIComponent(window.location.origin + SSO_RD);
       window.location.assign(SSO_START + "?rd=" + rd);

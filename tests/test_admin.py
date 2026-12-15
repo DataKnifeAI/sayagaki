@@ -69,6 +69,13 @@ def test_admin_page_is_public_html(tmp_path: Path) -> None:
             assert "Sign in with Authentik" in body
             assert "id=\"tokens\"" in body
             assert "/v1/tokens" in body
+            assert "family=Sora" in body
+            assert "family=Source+Sans+3" in body
+            assert 'class="hero"' in body
+            assert 'class="trail"' in body
+            assert 'role="tablist"' in body
+            assert "--ember" in body
+            assert "login-sso" in body
     finally:
         conn.close()
         server.shutdown()
