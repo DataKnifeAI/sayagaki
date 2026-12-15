@@ -296,15 +296,15 @@ def github_command() -> int:
     event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
     if not event_path or not Path(event_path).is_file():
         print("Set GITHUB_EVENT_PATH to a GitHub event payload.")
-        return 0
+        return 1
     try:
         event = json.loads(Path(event_path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         print("GitHub event payload is not valid JSON.")
-        return 0
+        return 1
     if not isinstance(event, dict):
         print("GitHub event payload is not an object.")
-        return 0
+        return 1
     from sayagaki.github_command import fingerprints_to_close, parse_review_command
 
     command = parse_review_command(event)

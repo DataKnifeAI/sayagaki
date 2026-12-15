@@ -680,6 +680,38 @@ def test_github_command_skips_non_command_comments(
     assert github_command() == 0
 
 
+def test_github_command_fails_closed_without_event_payload(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from sayagaki.github_ci import github_command
+
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+
+    def fail_open(*args: object, **kwargs: object) -> None:
+        raise AssertionError("missing event payload must fail before network calls")
+
+    monkeypatch.setattr("sayagaki.github_ci.urllib.request.urlopen", fail_open)
+    assert github_command() == 1
+    assert "GITHUB_EVENT_PATH" in capsys.readouterr().out
+
+
+def test_github_command_fails_closed_on_invalid_event_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from sayagaki.github_ci import github_command
+
+    event = tmp_path / "event.json"
+    event.write_text("{not-json", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+
+    def fail_open(*args: object, **kwargs: object) -> None:
+        raise AssertionError("invalid event JSON must fail before network calls")
+
+    monkeypatch.setattr("sayagaki.github_ci.urllib.request.urlopen", fail_open)
+    assert github_command() == 1
+    assert "valid JSON" in capsys.readouterr().out
+
+
 def test_github_command_requires_review_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
