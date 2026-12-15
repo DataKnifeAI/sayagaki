@@ -905,4 +905,18 @@ mod tests {
             "https://auth.dataknife.net/outpost.goauthentik.io/auth/traefik"
         );
     }
+
+    #[test]
+    fn outpost_sample_talks_https_to_authentik() {
+        let yaml = include_str!("../../../docs/authentik-forward-auth.yaml");
+        assert!(yaml.contains(authentik_forward_auth_address()));
+        assert!(
+            yaml.contains("scheme: https"),
+            "outpost backend must use Traefik scheme https, not a plaintext HTTPRoute"
+        );
+        assert!(
+            !yaml.contains("kind: HTTPRoute"),
+            "Gateway HTTPRoute backends are plaintext HTTP"
+        );
+    }
 }

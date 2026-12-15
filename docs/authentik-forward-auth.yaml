@@ -7,6 +7,10 @@
 # Create an Authentik Proxy provider with external host sayagaki.dataknife.net
 # and put the provider cookie/JWT key in Secret sayagaki-authentik (key jwt)
 # before applying this file.
+#
+# Do not use HTTPRoute for /outpost.goauthentik.io — Gateway backends are
+# plaintext HTTP. Traefik IngressRoute scheme https + ServersTransport is
+# required for auth.dataknife.net.
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
@@ -31,6 +35,16 @@ spec:
       - X-authentik-meta-app
       - X-authentik-meta-version
 ---
+apiVersion: traefik.io/v1alpha1
+kind: ServersTransport
+metadata:
+  name: authentik-https
+  namespace: sayagaki
+  labels:
+    app.kubernetes.io/name: sayagaki
+spec:
+  serverName: auth.dataknife.net
+---
 apiVersion: v1
 kind: Service
 metadata:
@@ -41,39 +55,35 @@ metadata:
 spec:
   type: ExternalName
   externalName: auth.dataknife.net
+  ports:
+    - name: https
+      port: 443
+      protocol: TCP
+      targetPort: 443
 ---
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
 metadata:
   name: sayagaki-sso
   namespace: sayagaki
   labels:
     app.kubernetes.io/name: sayagaki
 spec:
-  hostnames:
-  - sayagaki.dataknife.net
-  parentRefs:
-  - name: traefik-gateway
-    namespace: kube-system
-    sectionName: websecure
-  rules:
-  - matches:
-    - path:
-        type: PathPrefix
-        value: /outpost.goauthentik.io
-    backendRefs:
-    - name: authentik-outpost
-      port: 443
-  - matches:
-    - path:
-        type: Exact
-        value: /v1/auth/sso
-    filters:
-    - type: ExtensionRef
-      extensionRef:
-        group: traefik.io
-        kind: Middleware
-        name: authentik-sayagaki
-    backendRefs:
-    - name: sayagaki
-      port: 80
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`sayagaki.dataknife.net`) && PathPrefix(`/outpost.goauthentik.io`)
+      kind: Rule
+      services:
+        - name: authentik-outpost
+          port: 443
+          scheme: https
+          serversTransport: authentik-https
+    - match: Host(`sayagaki.dataknife.net`) && Path(`/v1/auth/sso`)
+      kind: Rule
+      middlewares:
+        - name: authentik-sayagaki
+      services:
+        - name: sayagaki
+          port: 80
+  tls: {}
