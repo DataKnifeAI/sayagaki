@@ -613,6 +613,41 @@ def test_github_command_skips_non_command_comments(
     assert github_command() == 0
 
 
+def test_github_command_requires_review_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from sayagaki.github_ci import github_command
+
+    event = tmp_path / "event.json"
+    event.write_text(
+        json.dumps(
+            {
+                "action": "created",
+                "issue": {"number": 20, "pull_request": {}},
+                "comment": {
+                    "body": "@sayagaki approve",
+                    "user": {"login": "lee"},
+                    "author_association": "MEMBER",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("SAYAGAKI_URL", "http://example.invalid")
+    monkeypatch.setenv("SAYAGAKI_API_TOKEN", "token")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "DataKnifeAI/sayagaki")
+    monkeypatch.setenv("GH_TOKEN", "token")
+    monkeypatch.delenv("REVIEW_JSON", raising=False)
+
+    def fail_open(*args: object, **kwargs: object) -> None:
+        raise AssertionError("missing REVIEW_JSON must fail before network calls")
+
+    monkeypatch.setattr("sayagaki.github_ci.urllib.request.urlopen", fail_open)
+    assert github_command() == 1
+    assert "REVIEW_JSON" in capsys.readouterr().out
+
+
 def test_github_command_approve_posts_an_approval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

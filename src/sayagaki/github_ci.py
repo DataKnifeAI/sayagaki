@@ -311,6 +311,11 @@ def github_command() -> int:
     if not repo or not gh_token:
         print("Set GITHUB_REPOSITORY and GH_TOKEN before handling a review command.")
         return 1
+    review_json = os.environ.get("REVIEW_JSON", "").strip()
+    if not review_json:
+        print("Set REVIEW_JSON before handling a review command.")
+        return 1
+    review_path = Path(review_json)
     headers = _github_headers(gh_token)
     try:
         pull = _github_json(
@@ -373,7 +378,6 @@ def github_command() -> int:
         },
         method="POST",
     )
-    review_path = Path(os.environ["REVIEW_JSON"])
     try:
         with urllib.request.urlopen(request, timeout=180) as response:
             body = response.read().decode("utf-8")
