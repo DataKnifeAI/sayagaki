@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sayagaki</title>
+  <style>
+    :root {
+      --bg: #101014;
+      --card: #1a1a22;
+      --fg: #ecece8;
+      --muted: #9a9a94;
+      --line: #2e2e38;
+      --accent: #c4a574;
+      --danger: #d46a6a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 15px/1.45 ui-sans-serif, system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+    }
+    header, main { max-width: 880px; margin: 0 auto; padding: 1.25rem 1rem; }
+    header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+    h1 { font-size: 1.15rem; font-weight: 600; margin: 0; }
+    h2 { font-size: 0.95rem; font-weight: 600; margin: 1.5rem 0 0.6rem; }
+    .muted { color: var(--muted); }
+    button, input, select {
+      font: inherit;
+      color: inherit;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 0.4rem 0.7rem;
+    }
+    button.primary { background: var(--accent); color: #1a140c; border-color: transparent; }
+    button.danger { color: var(--danger); }
+    button:disabled { opacity: 0.55; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 0.4rem 0.35rem; border-bottom: 1px solid var(--line); }
+    .overlay {
+      position: fixed; inset: 0; background: rgba(0,0,0,.55);
+      display: grid; place-items: center; padding: 1rem;
+    }
+    .card {
+      width: min(420px, 100%);
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 1.2rem;
+    }
+    label { display: grid; gap: 0.25rem; margin: 0.55rem 0; font-size: 0.85rem; color: var(--muted); }
+    .row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: end; }
+    .flash { background: #2a2418; border: 1px solid var(--accent); padding: 0.7rem; border-radius: 8px; }
+    .err { color: var(--danger); }
+    code { font-family: ui-monospace, monospace; word-break: break-all; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Sayagaki</h1>
+      <p class="muted" id="who"></p>
+    </div>
+    <button type="button" id="signout" class="hidden">Sign out</button>
+  </header>
+  <main>
+    <section id="status-card">
+      <h2>Reviewers</h2>
+      <p class="muted" id="models">Loading…</p>
+    </section>
+    <section>
+      <h2>Caller tokens</h2>
+      <p class="muted">Mint a review token per caller. Plaintext is shown once.</p>
+      <form id="mint" class="row">
+        <label>Name <input name="name" required placeholder="github-org"></label>
+        <label>Role
+          <select name="role">
+            <option value="review">review</option>
+            <option value="admin">admin</option>
+          </select>
+        </label>
+        <label>Channel
+          <select name="channel">
+            <option value="github">github</option>
+            <option value="mcp">mcp</option>
+            <option value="advisory">advisory</option>
+          </select>
+        </label>
+        <button class="primary" type="submit">Mint</button>
+      </form>
+      <p id="once" class="flash hidden"></p>
+      <table>
+        <thead>
+          <tr><th>Name</th><th>Role</th><th>Channel</th><th>Prefix</th><th></th></tr>
+        </thead>
+        <tbody id="tokens"></tbody>
+      </table>
+    </section>
+  </main>
+  <div class="overlay" id="login" role="dialog" aria-modal="true" aria-label="Sign in">
+    <div class="card">
+      <h2 class="login-title">Sign in</h2>
+      <p class="muted">Authentik SSO, admin password, or a bootstrap bearer.</p>
+      <button type="button" class="primary" id="sso" style="width:100%">Sign in with Authentik</button>
+      <form id="admin-login">
+        <label>Username <input name="username" autocomplete="username" value="admin"></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password"></label>
+        <button type="submit">Admin sign in</button>
+      </form>
+      <form id="token-login">
+        <label>API token <input name="token" type="password" autocomplete="off"></label>
+        <button type="submit">Use token</button>
+      </form>
+      <p class="err" id="login-error"></p>
+    </div>
+  </div>
+  <script>
+    const KEY = "sayagaki.token";
+    const USER = "sayagaki.username";
+    const SSO_START = "/outpost.goauthentik.io/start";
+    const SSO_RD = "/v1/auth/sso";
+    const loginEl = document.getElementById("login");
+    const errorEl = document.getElementById("login-error");
+    const onceEl = document.getElementById("once");
+    const tokensEl = document.getElementById("tokens");
+    const modelsEl = document.getElementById("models");
+    const whoEl = document.getElementById("who");
+    const signoutEl = document.getElementById("signout");
+
+    function token() { return localStorage.getItem(KEY) || ""; }
+
+    async function api(path, opts = {}) {
+      const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
+      const t = token();
+      if (t) headers.Authorization = "Bearer " + t;
+      const res = await fetch(path, Object.assign({}, opts, { headers }));
+      const text = await res.text();
+      let body = {};
+      try { body = text ? JSON.parse(text) : {}; } catch { body = { error: text }; }
+      if (!res.ok) throw new Error(body.error || res.statusText);
+      return body;
+    }
+
+    async function refresh() {
+      const status = await api("/v1/status");
+      const m = status.models || {};
+      const replica = status.replicas ? status.replicas + " replicas · " : "";
+      modelsEl.textContent = replica + [m.scout_a, m.scout_b, m.adjudicator].filter(Boolean).join(" · ");
+      document.getElementById("sso").classList.toggle("hidden", !(status.methods || []).includes("authentik"));
+      if (!token()) return;
+      const rows = await api("/v1/tokens");
+      tokensEl.innerHTML = "";
+      (rows || []).forEach((item) => {
+        const tr = document.createElement("tr");
+        const cells = [item.name, item.role, item.channel, item.prefix].map((value) => {
+          const td = document.createElement("td");
+          td.textContent = value || "";
+          return td;
+        });
+        const td = document.createElement("td");
+        if (!item.revoked) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "danger";
+          btn.textContent = "Revoke";
+          btn.onclick = async () => {
+            try {
+              await api("/v1/tokens/" + item.id, { method: "DELETE" });
+              await refresh();
+            } catch (err) {
+              onceEl.classList.remove("hidden");
+              onceEl.textContent = err.message;
+            }
+          };
+          td.appendChild(btn);
+        } else {
+          td.textContent = "revoked";
+        }
+        cells.forEach((cell) => tr.appendChild(cell));
+        tr.appendChild(td);
+        tokensEl.appendChild(tr);
+      });
+      whoEl.textContent = localStorage.getItem(USER) || "admin";
+      signoutEl.classList.remove("hidden");
+      loginEl.classList.add("hidden");
+    }
+
+    async function boot() {
+      try {
+        if (token()) {
+          await refresh();
+          return;
+        }
+        const status = await fetch("/v1/status").then((r) => r.json());
+        const m = status.models || {};
+        modelsEl.textContent = [m.scout_a, m.scout_b, m.adjudicator].filter(Boolean).join(" · ");
+        document.getElementById("sso").classList.toggle("hidden", !(status.methods || []).includes("authentik"));
+      } catch (err) {
+        errorEl.textContent = err.message;
+      }
+    }
+
+    document.getElementById("sso").onclick = () => {
+      const rd = encodeURIComponent(window.location.origin + SSO_RD);
+      window.location.assign(SSO_START + "?rd=" + rd);
+    };
+    document.getElementById("admin-login").onsubmit = async (event) => {
+      event.preventDefault();
+      errorEl.textContent = "";
+      const data = new FormData(event.target);
+      try {
+        const session = await api("/v1/auth/login", {
+          method: "POST",
+          body: JSON.stringify({
+            username: data.get("username"),
+            password: data.get("password"),
+          }),
+        });
+        localStorage.setItem(KEY, session.token);
+        localStorage.setItem(USER, session.username || "admin");
+        await refresh();
+      } catch (err) {
+        errorEl.textContent = err.message;
+      }
+    };
+    document.getElementById("token-login").onsubmit = async (event) => {
+      event.preventDefault();
+      errorEl.textContent = "";
+      const value = new FormData(event.target).get("token");
+      localStorage.setItem(KEY, String(value || "").trim());
+      localStorage.setItem(USER, "token");
+      try { await refresh(); }
+      catch (err) {
+        localStorage.removeItem(KEY);
+        errorEl.textContent = err.message;
+      }
+    };
+    document.getElementById("mint").onsubmit = async (event) => {
+      event.preventDefault();
+      try {
+        const data = new FormData(event.target);
+        const created = await api("/v1/tokens", {
+          method: "POST",
+          body: JSON.stringify({
+            name: data.get("name"),
+            role: data.get("role"),
+            channel: data.get("channel"),
+          }),
+        });
+        onceEl.classList.remove("hidden");
+        onceEl.innerHTML = "Copy now: <code></code>";
+        onceEl.querySelector("code").textContent = created.token;
+        event.target.reset();
+        await refresh();
+      } catch (err) {
+        onceEl.classList.remove("hidden");
+        onceEl.textContent = err.message;
+      }
+    };
+    signoutEl.onclick = () => {
+      localStorage.removeItem(KEY);
+      localStorage.removeItem(USER);
+      location.reload();
+    };
+    boot();
+  </script>
+</body>
+</html>

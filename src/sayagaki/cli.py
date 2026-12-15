@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import sys
 from pathlib import Path
 
@@ -54,6 +56,16 @@ def _parser() -> argparse.ArgumentParser:
     )
     sub.add_parser("github-publish", help="Submit the hosted appraisal as a GitHub review")
     sub.add_parser("mcp", help="Serve pre-GitHub review tools over MCP stdio")
+
+    token_cmd = sub.add_parser("token", help="Mint, list, or revoke hashed caller tokens")
+    token_sub = token_cmd.add_subparsers(dest="token_command", required=True)
+    create_token = token_sub.add_parser("create", help="Mint a caller token (plaintext once)")
+    create_token.add_argument("--name", required=True)
+    create_token.add_argument("--role", choices=["review", "admin"], default="review")
+    create_token.add_argument("--channel", default="mcp")
+    token_sub.add_parser("list", help="List token metadata (no secrets)")
+    revoke_token = token_sub.add_parser("revoke", help="Revoke a caller token")
+    revoke_token.add_argument("id")
     return parser
 
 
@@ -83,6 +95,8 @@ def main(argv: list[str] | None = None) -> int:
         from sayagaki.mcp import serve_mcp
 
         return serve_mcp()
+    if args.command == "token":
+        return _token_command(args)
     try:
         repo = find_repo(Path(args.repo).resolve())
     except GitError as exc:
@@ -157,6 +171,36 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if appraisal.verdict == "error":
         return 4
+    return 0
+
+
+def _token_command(args: argparse.Namespace) -> int:
+    from sayagaki.tokens import create_token, list_tokens, revoke_token
+
+    raw = os.environ.get("SAYAGAKI_STATE_DIR", "").strip()
+    if not raw:
+        print("sayagaki: SAYAGAKI_STATE_DIR is required to manage caller tokens", file=sys.stderr)
+        return 3
+    root = Path(raw).expanduser()
+    if args.token_command == "create":
+        try:
+            record, plaintext = create_token(
+                root, name=args.name, role=args.role, channel=args.channel
+            )
+        except ValueError as exc:
+            print(f"sayagaki: {exc}", file=sys.stderr)
+            return 3
+        body = dict(record)
+        body["token"] = plaintext
+        sys.stdout.write(json.dumps(body, indent=2) + "\n")
+        return 0
+    if args.token_command == "list":
+        sys.stdout.write(json.dumps(list_tokens(root), indent=2) + "\n")
+        return 0
+    if not revoke_token(root, args.id):
+        print("sayagaki: token not found", file=sys.stderr)
+        return 3
+    sys.stdout.write(json.dumps({"id": args.id, "revoked": True}) + "\n")
     return 0
 
 

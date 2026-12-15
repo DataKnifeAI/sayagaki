@@ -73,7 +73,7 @@ Effort stays `low` unless a role overrides it. GLM defaults to maximum effort, s
 | `sayagaki review --verify` | Run `make verify` before the models |
 | `sayagaki review --again` | Allow a round after the two-round stop |
 | `sayagaki status` | Show stored rounds and open fingerprints |
-| `sayagaki serve` | Host `POST /v1/review` for cluster runners |
+| `sayagaki serve` | Host `POST /v1/review` and the `/admin` token UI |
 | `sayagaki mcp` | Serve `review_local` and `review_diff` over MCP stdio |
 
 ## Cluster and runners
@@ -108,7 +108,11 @@ Exit codes: `0` clean or notes only, `2` blocking findings, `3` round limit or b
 | `SAYAGAKI_MAX_REVIEWS_PER_PR_PER_HOUR` | Model reviews for one pull request in a rolling hour, default `4` |
 | `SAYAGAKI_MAX_REVIEWS_PER_REPO_PER_DAY` | Model reviews for one repository in a rolling day, default `0` (off) |
 | `SAYAGAKI_URL` | Hosted review base URL for MCP pre-GitHub appraisals |
-| `SAYAGAKI_API_TOKEN` | Bearer token for the hosted review API |
+| `SAYAGAKI_API_TOKEN` | Bootstrap admin bearer on the server; a minted review token for MCP/CI |
+| `SAYAGAKI_ADMIN_USER` | HTTP Basic username, default `admin` |
+| `SAYAGAKI_ADMIN_PASSWORD` | HTTP Basic password for operator login |
+| `SAYAGAKI_AUTHENTIK` | Set `1` to enable `GET /v1/auth/sso` |
+| `SAYAGAKI_AUTHENTIK_GROUP` | Required Authentik group when SSO is on |
 
 Other repositories attach with the reusable workflow in [docs/RUNNERS.md](docs/RUNNERS.md). Draft review is off unless `SAYAGAKI_REVIEW_DRAFTS` is `true`. A clean appraisal approves the pull request. Blocking findings request changes. Merge stays gated by that review. The review job fails only when the appraisal could not be produced or published. Notes stay in the approval body and do not block it. A published comment includes the review token counts and the provider cost when the model response reports one.
 
