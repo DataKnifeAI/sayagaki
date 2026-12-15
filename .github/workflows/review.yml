@@ -17,17 +17,16 @@ permissions:
 
 jobs:
   review:
-    uses: DataKnifeAI/github-workflows/.github/workflows/reusable-sayagaki-review.yml@2dfd37bbadef8383aa4b8e1548fdb766a35b4426
+    uses: DataKnifeAI/github-workflows/.github/workflows/reusable-sayagaki-review.yml@main
     secrets:
       SAYAGAKI_API_TOKEN: ${{ secrets.SAYAGAKI_API_TOKEN }}
       SAYAGAKI_GH_APP_PRIVATE_KEY: ${{ secrets.SAYAGAKI_GH_APP_PRIVATE_KEY }}
     with:
       runner: ${{ vars.SAYAGAKI_RUNNER || 'dkai-nprd' }}
-      # Reusable workflow SHA must be on a live github-workflows ref.
-      # 2dfd37b is github-workflows main after dkai-sayagaki publish (#10).
-      # Publisher on main returns 0 after a published request_changes and
-      # after GraphQL resolve FORBIDDEN.
-      sayagaki_ref: 90d8ffc49c8cf92f1f3b3007439e41496a94672e
+      # github-workflows main after #11: reusable default sayagaki_ref is a
+      # tag or branch. Pin the publisher to this repository's main, never
+      # the pull request head.
+      sayagaki_ref: main
       again: ${{ github.event_name == 'workflow_dispatch' && inputs.again }}
       review_drafts: ${{ vars.SAYAGAKI_REVIEW_DRAFTS == 'true' }}
 
@@ -49,7 +48,7 @@ jobs:
         with:
           repository: DataKnifeAI/sayagaki
           path: sayagaki-publisher
-          ref: ${{ github.sha }}
+          ref: main
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
