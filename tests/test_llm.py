@@ -193,6 +193,48 @@ def test_provider_cost_is_kept_on_the_call(
     assert call.cost_usd == 0.0042
 
 
+def test_retry_generations_sum_provider_cost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = HttpChatClient(_settings(tmp_path))
+    costs = [0.01, 0.02, 0.0042]
+    idx = {"n": 0}
+
+    def fake_post(url, headers, payload):
+        n = idx["n"]
+        idx["n"] += 1
+        usage = {"prompt_tokens": 10, "completion_tokens": 2, "cost": costs[n]}
+        if payload.get("reasoning_effort") != "none":
+            return _FakeResponse(
+                {
+                    "choices": [
+                        {"finish_reason": "length", "message": {"content": None}}
+                    ],
+                    "usage": usage,
+                }
+            )
+        return _FakeResponse(
+            {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": '{"findings":[]}'},
+                    }
+                ],
+                "usage": usage,
+            }
+        )
+
+    monkeypatch.setattr(client, "_post", fake_post)
+    parsed, call = client.complete(role="scout_b", model="scout-b", system="s", user="u")
+    assert parsed == {"findings": []}
+    assert call.ok is True
+    assert idx["n"] == 3
+    assert call.cost_usd == pytest.approx(0.0342)
+    assert call.prompt_tokens == 30
+    assert call.completion_tokens == 6
+
+
 def test_provider_400_keeps_the_error_body(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

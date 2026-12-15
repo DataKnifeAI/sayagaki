@@ -39,6 +39,29 @@ def extract_json(text: str) -> dict[str, Any]:
     return data
 
 
+class _UsageTotals:
+    def __init__(self) -> None:
+        self.prompt_tokens = 0
+        self.completion_tokens = 0
+        self.cost_usd = 0.0
+
+    def add_response(self, response: httpx.Response) -> None:
+        if response.status_code >= 400:
+            return
+        try:
+            body = response.json()
+        except ValueError:
+            return
+        if not isinstance(body, dict):
+            return
+        usage = body.get("usage") or {}
+        if not isinstance(usage, dict):
+            return
+        self.prompt_tokens += int(usage.get("prompt_tokens") or 0)
+        self.completion_tokens += int(usage.get("completion_tokens") or 0)
+        self.cost_usd += _usage_cost(usage)
+
+
 class HttpChatClient:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -66,26 +89,26 @@ class HttpChatClient:
         }
         url = self.settings.base_url.rstrip("/") + "/chat/completions"
         try:
-            response = self._post_with_retry(url, headers, payload)
+            billed = _UsageTotals()
+            response = self._post_with_retry(url, headers, payload, billed)
             if response.status_code >= 400:
                 payload.pop("reasoning_effort", None)
                 payload.pop("response_format", None)
-                response = self._post_with_retry(url, headers, payload)
+                response = self._post_with_retry(url, headers, payload, billed)
             _raise_provider_error(response)
             body = response.json()
             if _reply_unusable(body):
-                body = self._recover_unusable(url, headers, payload, body)
+                body = self._recover_unusable(url, headers, payload, body, billed)
             _raise_if_truncated(body)
             content = _message_content(body)
-            usage = body.get("usage") or {}
             call = ModelCall(
                 role=role,
                 model=model,
                 ok=True,
                 latency_ms=int((time.perf_counter() - started) * 1000),
-                prompt_tokens=int(usage.get("prompt_tokens") or 0),
-                completion_tokens=int(usage.get("completion_tokens") or 0),
-                cost_usd=_usage_cost(usage),
+                prompt_tokens=billed.prompt_tokens,
+                completion_tokens=billed.completion_tokens,
+                cost_usd=billed.cost_usd,
             )
             return extract_json(content), call
         except Exception as exc:  # noqa: BLE001 - surface provider failures to the appraisal
@@ -104,11 +127,12 @@ class HttpChatClient:
         headers: dict[str, str],
         payload: dict[str, Any],
         body: dict[str, Any],
+        billed: _UsageTotals,
     ) -> dict[str, Any]:
         # A length stop is usually a short completion budget, not a bad request shape.
         wider = dict(payload)
         wider["max_tokens"] = _RETRY_MAX_TOKENS
-        response = self._post_with_retry(url, headers, wider)
+        response = self._post_with_retry(url, headers, wider, billed)
         if response.status_code < 400:
             body = response.json()
             if not _reply_unusable(body):
@@ -119,7 +143,7 @@ class HttpChatClient:
         plain = dict(wider)
         plain["reasoning_effort"] = "none"
         plain.pop("reasoning", None)
-        response = self._post_with_retry(url, headers, plain)
+        response = self._post_with_retry(url, headers, plain, billed)
         if response.status_code >= 400:
             if _reasoning_required(response):
                 return body
@@ -131,14 +155,20 @@ class HttpChatClient:
             return client.post(url, headers=headers, json=payload)
 
     def _post_with_retry(
-        self, url: str, headers: dict[str, str], payload: dict[str, Any]
+        self,
+        url: str,
+        headers: dict[str, str],
+        payload: dict[str, Any],
+        billed: _UsageTotals,
     ) -> httpx.Response:
         response = self._post(url, headers, payload)
+        billed.add_response(response)
         for attempt in range(2):
             if not _retryable_status(response):
                 return response
             time.sleep(0.4 * (attempt + 1))
             response = self._post(url, headers, payload)
+            billed.add_response(response)
         return response
 
 
