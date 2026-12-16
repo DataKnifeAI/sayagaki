@@ -127,11 +127,16 @@ def test_sayagaki_review_caller_points_at_github_workflows() -> None:
     assert "2dfd37bbadef8383aa4b8e1548fdb766a35b4426" not in text
     assert "90d8ffc49c8cf92f1f3b3007439e41496a94672e" not in text
     assert "sayagaki_ref: main" in text
+    assert "vars.SAYAGAKI_REF" not in text
+    assert "wait_for: make verify" in text
+    assert "checks: read" in text
+    assert "actions: read" in text
     assert "issue_comment" in text
     assert "pull_request_review_comment" in text
     assert "pull_request:\n    branches: [main]" not in text
     assert "SAYAGAKI_GH_APP_PRIVATE_KEY" in text
-    assert "create-github-app-token" in text
+    assert "create-github-app-token" not in text
+    assert "publish-dispatch:" not in text
     assert not (ROOT / ".github/workflows/reusable-review.yml").exists()
     assert not (ROOT / ".github/actions/review/action.yml").exists()
 
@@ -154,6 +159,8 @@ def test_reusable_workflow_delegates_to_composite_action() -> None:
     assert "@dkai-sayagaki" in text
     assert "review_drafts:" in text
     assert "default: true" in text.split("review_drafts:")[1].split("secrets:")[0]
+    assert "wait_for:" in text
+    assert "wait-for-checks@main" in text
     assert "3cab3a8e0b764425dd54697c59a63cadff11dce7" not in text
     assert "6a4664f7d605b54ea9d44e5502fbb004d4ad4eeb" not in text
 
@@ -199,6 +206,9 @@ def test_composite_action_invokes_package_cli_only() -> None:
     ):
         assert f"python3 -P -m sayagaki {sub}" in text
     assert "github.event_name != 'issue_comment'" in text
+    assert "github.event_name == 'workflow_dispatch'" in text
+    submit = text.split("Submit the pull request review")[1].split("Handle a review command")[0]
+    assert "workflow_dispatch" in submit
     assert "sayagaki" in text
     assert "github.event.repository.default_branch" not in text
     assert "run: |" not in text
@@ -262,6 +272,24 @@ def _review_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         lambda *args: "deadbeef" if args[:2] == ("rev-parse", "HEAD") else "diff --git",
     )
     return review_path
+
+
+def test_pull_request_number_looks_up_open_pr_by_head_sha(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sayagaki import github_ci
+
+    monkeypatch.delenv("PR_NUMBER", raising=False)
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    monkeypatch.setenv("HEAD_SHA", "deadbeef")
+    monkeypatch.setattr(
+        github_ci,
+        "_github_json",
+        lambda url, headers, payload=None: [
+            {"number": 27, "head": {"sha": "deadbeef"}},
+        ],
+    )
+    assert github_ci._pull_request_number("DataKnifeAI/sayagaki", "token") == "27"
 
 
 def test_github_review_request_changes_does_not_fail_the_job(
@@ -664,9 +692,9 @@ def test_composite_action_publishes_on_request_changes_exit() -> None:
 
 def test_dispatch_publish_posts_replayed_request_changes() -> None:
     text = (ROOT / ".github/workflows/review.yml").read_text(encoding="utf-8")
-    assert "publish-dispatch:" in text
-    assert "steps.replay.outputs.exit_code == '2'" in text
-    assert "sayagaki github-publish" in text
+    assert "publish-dispatch:" not in text
+    assert "github-install" not in text
+    assert "workflow_dispatch:" in text
 
 
 def test_thread_key_accepts_github_app_login() -> None:
