@@ -58,6 +58,7 @@ def _parser() -> argparse.ArgumentParser:
     create_token.add_argument("--name", required=True)
     create_token.add_argument("--role", choices=["review", "admin"], default="review")
     create_token.add_argument("--channel", default="mcp")
+    create_token.add_argument("--ttl-days", type=int, default=90)
     token_sub.add_parser("list", help="List token metadata (no secrets)")
     revoke_token = token_sub.add_parser("revoke", help="Revoke a caller token")
     revoke_token.add_argument("id")
@@ -193,7 +194,11 @@ def _token_command(args: argparse.Namespace) -> int:
     if args.token_command == "create":
         try:
             record, plaintext = create_token(
-                root, name=args.name, role=args.role, channel=args.channel
+                root,
+                name=args.name,
+                role=args.role,
+                channel=args.channel,
+                ttl_days=args.ttl_days,
             )
         except ValueError as exc:
             print(f"sayagaki: {exc}", file=sys.stderr)

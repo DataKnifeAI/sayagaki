@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sayagaki.tokens import (
@@ -81,6 +82,50 @@ def test_bootstrap_cannot_review_after_a_review_token_exists(tmp_path: Path) -> 
     assert after is not None
     assert after.can_admin is True
     assert after.can_review is False
+
+
+def test_create_token_expires_in_90_days_by_default(tmp_path: Path) -> None:
+    record, _ = create_token(tmp_path, name="github-org", channel="github")
+    created = datetime.fromisoformat(str(record["created"]))
+    expires = datetime.fromisoformat(str(record["expires"]))
+    assert (expires - created) == timedelta(days=90)
+    listed = list_tokens(tmp_path)
+    assert listed[0]["expires"] == record["expires"]
+
+
+def test_create_token_rejects_ttl_outside_1_to_365(tmp_path: Path) -> None:
+    try:
+        create_token(tmp_path, name="too-long", ttl_days=366)
+    except ValueError as exc:
+        assert "365" in str(exc)
+    else:
+        raise AssertionError("expected ttl_days 366 to fail")
+    try:
+        create_token(tmp_path, name="zero", ttl_days=0)
+    except ValueError as exc:
+        assert "ttl_days" in str(exc)
+    else:
+        raise AssertionError("expected ttl_days 0 to fail")
+
+
+def test_authenticate_rejects_expired_tokens(tmp_path: Path) -> None:
+    record, plaintext = create_token(tmp_path, name="short", ttl_days=1)
+    stored = json.loads((tmp_path / "tokens.json").read_text(encoding="utf-8"))
+    stored["tokens"][0]["expires"] = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+    (tmp_path / "tokens.json").write_text(json.dumps(stored, indent=2) + "\n", encoding="utf-8")
+    assert authenticate(plaintext, path=tmp_path, bootstrap="root-token") is None
+    assert has_active_review_tokens(tmp_path) is False
+    assert record["name"] == "short"
+
+
+def test_legacy_token_without_expires_still_authenticates(tmp_path: Path) -> None:
+    _, plaintext = create_token(tmp_path, name="legacy")
+    stored = json.loads((tmp_path / "tokens.json").read_text(encoding="utf-8"))
+    stored["tokens"][0].pop("expires", None)
+    (tmp_path / "tokens.json").write_text(json.dumps(stored, indent=2) + "\n", encoding="utf-8")
+    principal = authenticate(plaintext, path=tmp_path, bootstrap="root-token")
+    assert principal is not None
+    assert principal.name == "legacy"
 
 
 def test_login_session_expires_and_is_not_stored(tmp_path: Path) -> None:

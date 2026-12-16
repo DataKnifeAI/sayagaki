@@ -147,9 +147,53 @@ def test_reviews_list_active_and_complete(tmp_path: Path) -> None:
         assert blocked["branch"] == "topic"
         assert blocked["blocking"] == 1
         assert blocked["cost_usd"] == 0.01
+        assert blocked["pull_request"] == ""
+        assert blocked["html_url"] == ""
         active = by_status["active"]
         assert active["channel"] == "advisory"
         assert active["coverage_complete"] is False
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_reviews_list_links_github_pull_request(tmp_path: Path) -> None:
+    save_state(
+        tmp_path / "DataKnifeAI-sayagaki" / "state.json",
+        {
+            "reviews": {
+                "topic|origin/main": {
+                    "rounds": 1,
+                    "last_head": "abc123",
+                    "verdict": "comment",
+                    "summary": "ok",
+                    "coverage_complete": True,
+                    "pull_request": "25",
+                    "repository": "DataKnifeAI/sayagaki",
+                    "updated": "2026-12-16T04:00:00+00:00",
+                    "findings": [
+                        {
+                            "fingerprint": "fp1",
+                            "blocking": False,
+                            "title": "note",
+                            "path": "a.py",
+                        }
+                    ],
+                    "calls": [],
+                }
+            }
+        },
+    )
+    server, conn = _start(tmp_path)
+    try:
+        status, _, raw = _admin(conn, "GET", "/v1/reviews")
+        assert status == 200
+        item = json.loads(raw)["reviews"][0]
+        assert item["pull_request"] == "25"
+        assert item["html_url"] == "https://github.com/DataKnifeAI/sayagaki/pull/25"
+        assert item["updated"] == "2026-12-16T04:00:00+00:00"
+        assert item["open_findings"][0]["title"] == "note"
     finally:
         conn.close()
         server.shutdown()
@@ -294,6 +338,37 @@ def test_admin_html_has_dashboard_metrics_and_config_tabs(tmp_path: Path) -> Non
         assert "chart-legend" in body
         assert "chart-axis" in body
         assert "setInterval" in body
+        unknown_as_complete = (
+            'item.status === "active" || item.status === "blocked" '
+            '? item.status : "complete"'
+        )
+        known_or_active = (
+            'item.status === "blocked" || item.status === "complete" '
+            '? item.status : "active"'
+        )
+        assert unknown_as_complete not in body
+        assert known_or_active in body
+        assert body.count("clearInterval") >= 2
+        assert 'raw + "Z"' in body
+        assert "payload.counts" not in body
+        assert 'id="kanban-limit"' in body
+        assert 'value="10"' in body
+        assert 'value="25"' in body
+        assert 'value="50"' in body
+        assert 'value="100"' in body
+        assert 'id="review-detail"' in body
+        assert 'id="review-pr"' in body
+        assert "html_url" in body
+        assert "open_findings" in body
+        assert 'name="scout_a"' in body and "<select name=\"scout_a\"" in body
+        assert "<select name=\"scout_b\"" in body
+        assert "<select name=\"adjudicator\"" in body
+        assert "model_options" in body
+        assert 'name="ttl_days"' in body
+        assert 'max="365"' in body
+        assert 'value="90"' in body
+        assert "chart-plot" in body
+        assert "rotate(-40" in body
     finally:
         conn.close()
         server.shutdown()
@@ -316,4 +391,5 @@ def test_metrics_hourly_fills_24h_time_scale(tmp_path: Path) -> None:
     hour = stamp.replace(minute=0, second=0, microsecond=0)
     assert parsed[-1] == hour
     assert [(parsed[i] - parsed[i - 1]).total_seconds() for i in range(1, 24)] == [3600] * 23
-    assert sum(int(row["count"]) for row in hours) >= 1
+    assert parsed[-1].tzinfo is not None
+    assert hours[-1]["count"] >= 1

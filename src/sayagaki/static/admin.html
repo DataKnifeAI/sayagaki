@@ -194,15 +194,33 @@
       justify-content: space-between;
       gap: .5rem;
     }
+    .kanban-toolbar { display: flex; align-items: end; gap: .75rem; margin: 0 0 .75rem; }
+    .kanban-toolbar label { flex: 0 0 8rem; }
     .kanban-card {
       background: var(--mist);
       border: 1px solid var(--line);
       border-radius: .4rem;
       padding: .65rem .7rem;
       margin: 0 0 .55rem;
+      width: 100%;
+      text-align: left;
+      cursor: pointer;
     }
+    .kanban-card:hover, .kanban-card:focus { border-color: var(--ember); }
     .kanban-card strong { display: block; font-size: .92rem; }
     .kanban-card .meta { color: var(--muted); font-size: .82rem; margin-top: .2rem; }
+    #history-rows tr { cursor: pointer; }
+    dialog#review-detail {
+      width: min(36rem, 92vw);
+      border: 1px solid var(--line);
+      border-radius: .55rem;
+      padding: 1rem 1.1rem;
+      background: var(--paper);
+      color: var(--ash);
+    }
+    dialog#review-detail::backdrop { background: var(--veil); }
+    dialog#review-detail h2 { margin: 0 0 .4rem; font-family: var(--font-display); }
+    dialog#review-detail form { display: flex; justify-content: flex-end; }
     .pager { display: flex; align-items: center; gap: .65rem; margin: .85rem 0 0; }
     .pager span { color: var(--muted); font-size: .9rem; }
     .chart-legend {
@@ -328,7 +346,8 @@
       padding: .85rem 1rem 1rem;
     }
     .chart h2 { margin: 0 0 .65rem; font-family: var(--font-display); font-size: 1.05rem; }
-    .chart svg { display: block; width: 100%; height: 12.5rem; }
+    .chart svg { display: block; width: 100%; height: 18rem; overflow: visible; }
+    .chart-plot { isolation: isolate; }
     .empty { color: var(--muted); font-size: .92rem; margin: .4rem 0 0; }
     td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     @media (max-width: 52rem) {
@@ -365,6 +384,16 @@
     </nav>
     <section id="tab-dashboard" class="panel active" role="tabpanel">
       <p class="lede">Live board of stored appraisals. Refreshes every 15 seconds.</p>
+      <div class="kanban-toolbar">
+        <label>Recent
+          <select id="kanban-limit">
+            <option value="10" selected>10</option>
+            <option value="25">25</option>
+            <option value="50">50</option>
+            <option value="100">100</option>
+          </select>
+        </label>
+      </div>
       <div class="stats">
         <div class="stat"><span>Active</span><b id="stat-active">—</b></div>
         <div class="stat"><span>Complete</span><b id="stat-complete">—</b></div>
@@ -429,9 +458,9 @@
       <p class="lede">Runtime overlay on the review volume. Model key stays in the cluster Secret.</p>
       <form id="config-form" class="group">
         <h2>Reviewers</h2>
-        <label>Scout A <input name="scout_a" required></label>
-        <label>Scout B <input name="scout_b" required></label>
-        <label>Adjudicator <input name="adjudicator" required></label>
+        <label>Scout A <select name="scout_a" required></select></label>
+        <label>Scout B <select name="scout_b" required></select></label>
+        <label>Adjudicator <select name="adjudicator" required></select></label>
         <label>Effort
           <select name="effort">
             <option value="low">low</option>
@@ -475,18 +504,29 @@
               <option value="advisory">advisory</option>
             </select>
           </label>
+          <label>Expires (days)
+            <input name="ttl_days" type="number" min="1" max="365" value="90" required>
+          </label>
           <button class="primary" type="submit">Mint</button>
         </form>
         <p id="once" class="flash hidden"></p>
         <table>
           <thead>
-            <tr><th>Name</th><th>Role</th><th>Channel</th><th>Prefix</th><th></th></tr>
+            <tr><th>Name</th><th>Role</th><th>Channel</th><th>Prefix</th><th>Expires</th><th></th></tr>
           </thead>
           <tbody id="tokens"></tbody>
         </table>
       </div>
     </section>
   </main>
+  <dialog id="review-detail">
+    <form method="dialog"><button class="btn-ghost" value="close">Close</button></form>
+    <h2 id="review-detail-title">Review</h2>
+    <p class="hint" id="review-detail-meta"></p>
+    <p id="review-detail-summary"></p>
+    <ul id="review-detail-findings"></ul>
+    <p><a id="review-pr" href="#" target="_blank" rel="noopener">Open pull request</a></p>
+  </dialog>
   <div class="login-overlay" id="login" role="dialog" aria-modal="true" aria-label="Sign in">
     <div class="login-card">
       <h2 class="login-title">Sign in</h2>
@@ -534,9 +574,14 @@
       return Math.round((Number(value) || 0) * 100) + "%";
     }
     function hourLabel(iso) {
-      const d = new Date(iso);
-      if (Number.isNaN(d.getTime())) return String(iso || "");
+      const raw = String(iso || "");
+      const normalized = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(raw) ? raw : raw + "Z";
+      const d = new Date(normalized);
+      if (Number.isNaN(d.getTime())) return raw;
       return String(d.getUTCHours()).padStart(2, "0") + ":00";
+    }
+    function bucketKey(item) {
+      return item.status === "blocked" || item.status === "complete" ? item.status : "active";
     }
     function repoLabel(row) {
       const name = String(row.repository || row.label || "");
@@ -550,7 +595,7 @@
       const timeScale = !!opts.timeScale;
       if (!rows || !rows.length) return '<p class="empty">No data yet.</p>';
       const max = Math.max(1, ...rows.map((row) => Number(row[valueKey]) || 0));
-      const w = 640, h = 200, left = 44, right = 12, top = 8, bottom = 36, gap = 3;
+      const w = 640, h = 260, left = 64, right = 16, top = 28, bottom = 72, gap = 3;
       const innerW = w - left - right;
       const innerH = h - top - bottom;
       const bw = Math.max(4, (innerW - gap * (rows.length - 1)) / rows.length);
@@ -560,12 +605,12 @@
         return '<line class="chart-axis" x1="' + left + '" y1="' + y.toFixed(1) +
           '" x2="' + (w - right) + '" y2="' + y.toFixed(1) +
           '" stroke="rgba(42,50,56,.16)"/>' +
-          '<text class="chart-axis" x="' + (left - 6) + '" y="' + (y + 3).toFixed(1) +
+          '<text class="chart-axis" x="' + (left - 8) + '" y="' + (y + 3).toFixed(1) +
           '" text-anchor="end">' + (Number.isInteger(tick) ? String(tick) : tick.toFixed(2)) + '</text>';
       }).join("");
       const yTitle = yLabel
-        ? '<text class="chart-axis" x="12" y="' + (top + innerH / 2) +
-          '" text-anchor="middle" transform="rotate(-90 12 ' + (top + innerH / 2) + ')">' + yLabel + '</text>'
+        ? '<text class="chart-axis" x="14" y="' + (top + innerH / 2) +
+          '" text-anchor="middle" transform="rotate(-90 14 ' + (top + innerH / 2) + ')">' + yLabel + '</text>'
         : "";
       const bars = rows.map((row, i) => {
         const v = Number(row[valueKey]) || 0;
@@ -574,22 +619,23 @@
         const y = top + innerH - bh;
         const label = timeScale ? hourLabel(row.hour) : repoLabel(row);
         const show = timeScale ? (i % 3 === 0 || i === rows.length - 1) : true;
+        const cx = (x + bw / 2).toFixed(1);
         const tick = show
-          ? '<text class="chart-axis" x="' + (x + bw / 2).toFixed(1) + '" y="' + (h - 8) +
-            '" text-anchor="middle">' + label + '</text>'
+          ? '<text class="chart-axis" x="' + cx + '" y="' + (top + innerH + 14) +
+            '" text-anchor="end" transform="rotate(-40 ' + cx + ' ' + (top + innerH + 14) + ')">' + label + '</text>'
           : "";
         return '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + bw.toFixed(1) +
           '" height="' + Math.max(bh, 1).toFixed(1) + '" fill="' + color + '" rx="2"/>' + tick;
       }).join("");
       const xTitle = timeScale
-        ? '<text class="chart-axis" x="' + (left + innerW / 2) + '" y="' + h +
+        ? '<text class="chart-axis" x="' + (left + innerW / 2) + '" y="' + (h - 6) +
           '" text-anchor="middle">Hour (UTC)</text>'
         : "";
       const legendHtml = legend
         ? '<div class="chart-legend"><i style="background:' + color + '"></i>' + legend + '</div>'
         : "";
       return legendHtml + '<svg viewBox="0 0 ' + w + ' ' + h + '" role="img">' +
-        yTitle + axis + bars + xTitle + '</svg>';
+        yTitle + '<g class="chart-plot">' + axis + bars + '</g>' + xTitle + '</svg>';
     }
 
     function paintStatus(status) {
@@ -604,20 +650,52 @@
     }
 
     function paintReviews(payload) {
-      const counts = payload.counts || {};
-      document.getElementById("stat-active").textContent = counts.active ?? "0";
-      document.getElementById("stat-complete").textContent = counts.complete ?? "0";
-      document.getElementById("stat-blocked").textContent = counts.blocked ?? "0";
       historyItems = payload.reviews || [];
+      const counts = { active: 0, blocked: 0, complete: 0 };
+      historyItems.forEach((item) => { counts[bucketKey(item)] += 1; });
+      document.getElementById("stat-active").textContent = String(counts.active);
+      document.getElementById("stat-complete").textContent = String(counts.complete);
+      document.getElementById("stat-blocked").textContent = String(counts.blocked);
       paintKanban(historyItems);
       paintHistory();
     }
 
+    function kanbanLimit() {
+      const n = Number(document.getElementById("kanban-limit").value);
+      return n === 25 || n === 50 || n === 100 ? n : 10;
+    }
+    function showReview(item) {
+      const dialog = document.getElementById("review-detail");
+      document.getElementById("review-detail-title").textContent = item.repository || "Review";
+      document.getElementById("review-detail-meta").textContent = [
+        item.branch, item.verdict, item.status, item.updated
+      ].filter(Boolean).join(" · ");
+      document.getElementById("review-detail-summary").textContent = item.summary || "";
+      const list = document.getElementById("review-detail-findings");
+      list.innerHTML = "";
+      (item.open_findings || []).forEach((finding) => {
+        const li = document.createElement("li");
+        li.textContent = [finding.blocking ? "blocking" : "note", finding.path, finding.title]
+          .filter(Boolean).join(" · ");
+        list.appendChild(li);
+      });
+      const link = document.getElementById("review-pr");
+      if (item.html_url) {
+        link.href = item.html_url;
+        link.classList.remove("hidden");
+        link.textContent = item.html_url;
+      } else {
+        link.removeAttribute("href");
+        link.classList.add("hidden");
+      }
+      if (typeof dialog.showModal === "function") dialog.showModal();
+    }
     function paintKanban(items) {
       const buckets = { active: [], blocked: [], complete: [] };
-      items.forEach((item) => {
-        const key = item.status === "active" || item.status === "blocked" ? item.status : "complete";
-        buckets[key].push(item);
+      const limit = kanbanLimit();
+      const recent = items.slice().sort((a, b) => String(b.updated || "").localeCompare(String(a.updated || ""))).slice(0, limit);
+      recent.forEach((item) => {
+        buckets[bucketKey(item)].push(item);
       });
       ["active", "blocked", "complete"].forEach((key) => {
         const col = document.querySelector('[data-column="' + key + '"] .kanban-cards');
@@ -632,7 +710,8 @@
           return;
         }
         buckets[key].forEach((item) => {
-          const card = document.createElement("article");
+          const card = document.createElement("button");
+          card.type = "button";
           card.className = "kanban-card";
           const title = document.createElement("strong");
           title.textContent = item.repository || "";
@@ -641,6 +720,7 @@
           meta.textContent = [item.branch, item.verdict, item.summary].filter(Boolean).join(" · ");
           card.appendChild(title);
           card.appendChild(meta);
+          card.onclick = () => showReview(item);
           col.appendChild(card);
         });
       });
@@ -682,6 +762,7 @@
         tr.appendChild(rounds);
         tr.appendChild(cost);
         tr.appendChild(summary);
+        tr.onclick = () => showReview(item);
         historyRows.appendChild(tr);
       });
       document.getElementById("history-page").textContent = (historyPage + 1) + " / " + pages;
@@ -713,9 +794,29 @@
       });
     }
 
+    function fillModelSelect(el, current, options) {
+      const ids = [];
+      (options || []).concat([current]).forEach((id) => {
+        if (id && ids.indexOf(id) === -1) ids.push(id);
+      });
+      el.innerHTML = "";
+      ids.forEach((id) => {
+        const opt = document.createElement("option");
+        opt.value = id;
+        opt.textContent = id;
+        el.appendChild(opt);
+      });
+      if (current) el.value = current;
+    }
     function paintConfig(cfg) {
+      const options = cfg.model_options || [];
+      ["scout_a", "scout_b", "adjudicator"].forEach((name) => {
+        const el = configForm.elements[name];
+        if (el) fillModelSelect(el, cfg[name], options);
+      });
       Array.from(configForm.elements).forEach((el) => {
         if (!el.name || !(el.name in cfg)) return;
+        if (el.name === "scout_a" || el.name === "scout_b" || el.name === "adjudicator") return;
         el.value = cfg[el.name];
       });
     }
@@ -748,7 +849,7 @@
       tokensEl.innerHTML = "";
       (rows || []).forEach((item) => {
         const tr = document.createElement("tr");
-        const cells = [item.name, item.role, item.channel, item.prefix].map((value) => {
+        const cells = [item.name, item.role, item.channel, item.prefix, item.expires].map((value) => {
           const td = document.createElement("td");
           td.textContent = value || "";
           return td;
@@ -796,6 +897,7 @@
       }
     }
 
+    document.getElementById("kanban-limit").onchange = () => paintKanban(historyItems);
     document.getElementById("history-prev").onclick = () => {
       historyPage -= 1;
       paintHistory();
@@ -883,6 +985,7 @@
             name: data.get("name"),
             role: data.get("role"),
             channel: data.get("channel"),
+            ttl_days: Number(data.get("ttl_days") || 90),
           }),
         });
         onceEl.classList.remove("hidden");
@@ -896,6 +999,8 @@
       }
     };
     signoutEl.onclick = () => {
+      if (poll) clearInterval(poll);
+      poll = 0;
       localStorage.removeItem(KEY);
       localStorage.removeItem(USER);
       location.reload();

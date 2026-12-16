@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sayagaki.config import Settings
+from sayagaki.config import MODEL_OPTIONS, Settings
 from sayagaki.spend import load_ledger
 from sayagaki.store import load_state
 
@@ -85,7 +85,9 @@ def runtime_settings(settings: Settings, state_root: Path) -> Settings:
 
 
 def public_config(settings: Settings) -> dict[str, Any]:
-    return {key: getattr(settings, key) for key in CONFIG_FIELDS}
+    body = {key: getattr(settings, key) for key in CONFIG_FIELDS}
+    body["model_options"] = list(MODEL_OPTIONS)
+    return body
 
 
 def parse_config_patch(payload: dict[str, Any]) -> dict[str, Any]:
@@ -270,6 +272,8 @@ def _review_row(
         status = "blocked"
     else:
         status = "complete"
+    pull_request = str(record.get("pull_request") or "").strip()
+    repo_name = str(record.get("repository") or repository).strip() or repository
     return {
         "key": key,
         "repository": repository,
@@ -283,13 +287,30 @@ def _review_row(
         "status": status,
         "blocking": blocking,
         "findings": len(findings),
+        "open_findings": [
+            {
+                "title": str(item.get("title") or ""),
+                "blocking": bool(item.get("blocking")),
+                "path": str(item.get("path") or ""),
+            }
+            for item in findings
+        ],
         "summary": str(record.get("summary") or ""),
         "cost_usd": round(cost, 6),
         "calls": len(calls),
         "ok_calls": ok_calls,
         "latency_ms": latency,
         "tokens": tokens,
+        "pull_request": pull_request,
+        "html_url": _html_url(repo_name, pull_request),
+        "updated": str(record.get("updated") or ""),
     }
+
+
+def _html_url(repository: str, pull_request: str) -> str:
+    if not pull_request.isdigit() or "/" not in repository:
+        return ""
+    return f"https://github.com/{repository.strip()}/pull/{pull_request}"
 
 
 def _as_int(name: str, value: Any) -> int:

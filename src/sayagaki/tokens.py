@@ -14,7 +14,7 @@ import secrets
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +24,8 @@ _FILE = "tokens.json"
 _TOKEN_BYTES = 32
 _PREFIX_LEN = 8
 _SESSION_TTL = 8 * 3600
+DEFAULT_TOKEN_TTL_DAYS = 90
+MAX_TOKEN_TTL_DAYS = 365
 
 
 @dataclass(frozen=True)
@@ -59,14 +61,17 @@ def create_token(
     name: str,
     role: str = "review",
     channel: str = "mcp",
+    ttl_days: int = DEFAULT_TOKEN_TTL_DAYS,
 ) -> tuple[dict[str, Any], str]:
     cleaned = name.strip()
     if not cleaned:
         raise ValueError("token name is required")
     if role not in {"review", "admin"}:
         raise ValueError("role must be review or admin")
+    days = _ttl_days(ttl_days)
     plaintext = "sgk_" + secrets.token_urlsafe(_TOKEN_BYTES)
-    now = _now()
+    created_at = datetime.now(UTC)
+    now = created_at.isoformat()
     record = {
         "id": uuid.uuid4().hex,
         "name": cleaned,
@@ -75,6 +80,7 @@ def create_token(
         "role": role,
         "channel": channel.strip() or "mcp",
         "created": now,
+        "expires": (created_at + timedelta(days=days)).isoformat(),
         "last_used": None,
         "revoked": None,
     }
@@ -283,7 +289,11 @@ def authenticate(raw: str, *, path: Path, bootstrap: str = "") -> Principal | No
             stored = str(item.get("hash") or "")
             if len(stored) != len(hashed):
                 continue
-            if hmac.compare_digest(stored, hashed) and not item.get("revoked"):
+            if (
+                hmac.compare_digest(stored, hashed)
+                and not item.get("revoked")
+                and not _token_expired(item, now)
+            ):
                 matched = item
                 previous = str(item.get("last_used") or "")
                 if previous[:13] != now[:13]:
@@ -476,8 +486,44 @@ def _split_groups(raw: str) -> list[str]:
     return groups
 
 
+def _ttl_days(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        try:
+            if isinstance(value, float) and value.is_integer():
+                value = int(value)
+            elif isinstance(value, str) and value.strip().lstrip("-").isdigit():
+                value = int(value.strip())
+            else:
+                raise TypeError
+        except (TypeError, ValueError):
+            raise ValueError("ttl_days must be between 1 and 365") from None
+    if value < 1 or value > MAX_TOKEN_TTL_DAYS:
+        raise ValueError("ttl_days must be between 1 and 365")
+    return value
+
+
+def _token_expired(item: dict[str, Any], now: str | None = None) -> bool:
+    raw = str(item.get("expires") or "").strip()
+    if not raw:
+        return False
+    try:
+        expires = datetime.fromisoformat(raw)
+    except ValueError:
+        return True
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=UTC)
+    stamp = datetime.fromisoformat(now or _now())
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=UTC)
+    return stamp >= expires
+
+
 def _active_review(item: dict[str, Any]) -> bool:
-    return str(item.get("role") or "") == "review" and not item.get("revoked")
+    return (
+        str(item.get("role") or "") == "review"
+        and not item.get("revoked")
+        and not _token_expired(item)
+    )
 
 
 def _hash_token(raw: str) -> str:
@@ -492,6 +538,7 @@ def _public(item: dict[str, Any]) -> dict[str, Any]:
         "role": item.get("role"),
         "channel": item.get("channel"),
         "created": item.get("created"),
+        "expires": item.get("expires"),
         "last_used": item.get("last_used"),
         "revoked": item.get("revoked"),
     }

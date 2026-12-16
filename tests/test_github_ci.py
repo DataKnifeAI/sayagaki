@@ -129,6 +129,7 @@ def test_sayagaki_review_caller_points_at_github_workflows() -> None:
     assert "sayagaki_ref: main" in text
     assert "issue_comment" in text
     assert "pull_request_review_comment" in text
+    assert "pull_request:\n    branches: [main]" not in text
     assert "SAYAGAKI_GH_APP_PRIVATE_KEY" in text
     assert "create-github-app-token" in text
     assert not (ROOT / ".github/workflows/reusable-review.yml").exists()
@@ -151,8 +152,17 @@ def test_reusable_workflow_delegates_to_composite_action() -> None:
     assert "issue_comment" in text
     assert "@sayagaki" in text
     assert "@dkai-sayagaki" in text
+    assert "review_drafts:" in text
+    assert "default: true" in text.split("review_drafts:")[1].split("secrets:")[0]
     assert "3cab3a8e0b764425dd54697c59a63cadff11dce7" not in text
     assert "6a4664f7d605b54ea9d44e5502fbb004d4ad4eeb" not in text
+
+
+@pytest.mark.skipif(not WORKFLOWS_ROOT.is_dir(), reason="sibling github-workflows checkout")
+def test_product_example_runs_review_on_every_pull_request_base() -> None:
+    text = (WORKFLOWS_ROOT / "docs/examples/sayagaki-review.yml").read_text(encoding="utf-8")
+    assert "pull_request:" in text
+    assert "branches: [main]" not in text
 
 
 @pytest.mark.skipif(not WORKFLOWS_ROOT.is_dir(), reason="sibling github-workflows checkout")
