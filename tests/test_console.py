@@ -294,6 +294,19 @@ def test_admin_html_has_dashboard_metrics_and_config_tabs(tmp_path: Path) -> Non
         assert "chart-legend" in body
         assert "chart-axis" in body
         assert "setInterval" in body
+        unknown_as_complete = (
+            'item.status === "active" || item.status === "blocked" '
+            '? item.status : "complete"'
+        )
+        known_or_active = (
+            'item.status === "blocked" || item.status === "complete" '
+            '? item.status : "active"'
+        )
+        assert unknown_as_complete not in body
+        assert known_or_active in body
+        assert body.count("clearInterval") >= 2
+        assert 'raw + "Z"' in body
+        assert "payload.counts" not in body
     finally:
         conn.close()
         server.shutdown()
@@ -316,4 +329,5 @@ def test_metrics_hourly_fills_24h_time_scale(tmp_path: Path) -> None:
     hour = stamp.replace(minute=0, second=0, microsecond=0)
     assert parsed[-1] == hour
     assert [(parsed[i] - parsed[i - 1]).total_seconds() for i in range(1, 24)] == [3600] * 23
-    assert sum(int(row["count"]) for row in hours) >= 1
+    assert parsed[-1].tzinfo is not None
+    assert hours[-1]["count"] >= 1

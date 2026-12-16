@@ -534,9 +534,14 @@
       return Math.round((Number(value) || 0) * 100) + "%";
     }
     function hourLabel(iso) {
-      const d = new Date(iso);
-      if (Number.isNaN(d.getTime())) return String(iso || "");
+      const raw = String(iso || "");
+      const normalized = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(raw) ? raw : raw + "Z";
+      const d = new Date(normalized);
+      if (Number.isNaN(d.getTime())) return raw;
       return String(d.getUTCHours()).padStart(2, "0") + ":00";
+    }
+    function bucketKey(item) {
+      return item.status === "blocked" || item.status === "complete" ? item.status : "active";
     }
     function repoLabel(row) {
       const name = String(row.repository || row.label || "");
@@ -604,11 +609,12 @@
     }
 
     function paintReviews(payload) {
-      const counts = payload.counts || {};
-      document.getElementById("stat-active").textContent = counts.active ?? "0";
-      document.getElementById("stat-complete").textContent = counts.complete ?? "0";
-      document.getElementById("stat-blocked").textContent = counts.blocked ?? "0";
       historyItems = payload.reviews || [];
+      const counts = { active: 0, blocked: 0, complete: 0 };
+      historyItems.forEach((item) => { counts[bucketKey(item)] += 1; });
+      document.getElementById("stat-active").textContent = String(counts.active);
+      document.getElementById("stat-complete").textContent = String(counts.complete);
+      document.getElementById("stat-blocked").textContent = String(counts.blocked);
       paintKanban(historyItems);
       paintHistory();
     }
@@ -616,8 +622,7 @@
     function paintKanban(items) {
       const buckets = { active: [], blocked: [], complete: [] };
       items.forEach((item) => {
-        const key = item.status === "active" || item.status === "blocked" ? item.status : "complete";
-        buckets[key].push(item);
+        buckets[bucketKey(item)].push(item);
       });
       ["active", "blocked", "complete"].forEach((key) => {
         const col = document.querySelector('[data-column="' + key + '"] .kanban-cards');
@@ -896,6 +901,8 @@
       }
     };
     signoutEl.onclick = () => {
+      if (poll) clearInterval(poll);
+      poll = 0;
       localStorage.removeItem(KEY);
       localStorage.removeItem(USER);
       location.reload();
