@@ -650,13 +650,14 @@
     }
 
     function paintReviews(payload) {
-      historyItems = payload.reviews || [];
+      const liveItems = payload.reviews || [];
+      historyItems = payload.history || liveItems;
       const counts = { active: 0, blocked: 0, complete: 0 };
-      historyItems.forEach((item) => { counts[bucketKey(item)] += 1; });
+      liveItems.forEach((item) => { counts[bucketKey(item)] += 1; });
       document.getElementById("stat-active").textContent = String(counts.active);
       document.getElementById("stat-complete").textContent = String(counts.complete);
       document.getElementById("stat-blocked").textContent = String(counts.blocked);
-      paintKanban(historyItems);
+      paintKanban(liveItems);
       paintHistory();
     }
 

@@ -122,10 +122,15 @@ def patch_overlay(state_root: Path, payload: dict[str, Any]) -> dict[str, Any]:
 
 def list_reviews(state_root: Path) -> dict[str, Any]:
     items = _review_items(state_root)
-    counts = {"total": len(items), "active": 0, "complete": 0, "blocked": 0}
-    for item in items:
+    ledger = load_ledger(state_root / "spend.json")
+    history = [_enrich_review(item, ledger) for item in items]
+    history.sort(key=lambda row: str(row.get("updated") or ""), reverse=True)
+    live = _live_reviews(history)
+    live.sort(key=lambda row: str(row.get("updated") or ""), reverse=True)
+    counts = {"total": len(live), "active": 0, "complete": 0, "blocked": 0}
+    for item in live:
         counts[item["status"]] = counts.get(item["status"], 0) + 1
-    return {"reviews": items, "counts": counts}
+    return {"reviews": live, "history": history, "counts": counts}
 
 
 def metrics(state_root: Path, settings: Settings, *, now: datetime | None = None) -> dict[str, Any]:
@@ -274,9 +279,10 @@ def _review_row(
         status = "complete"
     pull_request = str(record.get("pull_request") or "").strip()
     repo_name = str(record.get("repository") or repository).strip() or repository
+    display_repo = repo_name if "/" in repo_name else repository
     return {
         "key": key,
-        "repository": repository,
+        "repository": display_repo,
         "channel": channel,
         "branch": branch,
         "base_ref": base_ref,
@@ -311,6 +317,126 @@ def _html_url(repository: str, pull_request: str) -> str:
     if not pull_request.isdigit() or "/" not in repository:
         return ""
     return f"https://github.com/{repository.strip()}/pull/{pull_request}"
+
+
+def _dir_slug(repository: str) -> str:
+    return repository.replace("/", "-")
+
+
+def _same_repo(left: str, right: str) -> bool:
+    return _dir_slug(left).lower() == _dir_slug(right).lower()
+
+
+def _enrich_review(item: dict[str, Any], ledger: list[dict[str, Any]]) -> dict[str, Any]:
+    row = dict(item)
+    sha = str(row.get("head_sha") or "")
+    slug = str(row.get("repository") or "")
+    channel = str(row.get("channel") or "")
+    branch = str(row.get("branch") or "")
+    pull = str(row.get("pull_request") or "")
+    match: dict[str, Any] | None = None
+    match_rank = 0
+    for entry in ledger:
+        repo = str(entry.get("repository") or "")
+        if not _same_repo(repo, slug):
+            continue
+        if str(entry.get("channel") or "github") != channel:
+            continue
+        head = str(entry.get("head_sha") or "")
+        pr_key = str(entry.get("pr_key") or "")
+        rank = 0
+        if sha and head == sha:
+            rank = 3
+        elif pr_key.startswith("pr:") and pull and pr_key[3:] == pull:
+            rank = 2
+        elif pr_key.startswith("branch:") and pr_key[7:] == branch:
+            rank = 1
+        if rank > match_rank:
+            match = entry
+            match_rank = rank
+    if match is None:
+        return row
+    repo = str(match.get("repository") or "")
+    pr_key = str(match.get("pr_key") or "")
+    at = str(match.get("at") or "")
+    if "/" in repo:
+        row["repository"] = repo
+    if pr_key.startswith("pr:") and pr_key[3:].isdigit():
+        row["pull_request"] = pr_key[3:]
+    if at and at > str(row.get("updated") or ""):
+        row["updated"] = at
+    row["html_url"] = _html_url(
+        str(row.get("repository") or ""), str(row.get("pull_request") or "")
+    )
+    return row
+
+
+def _live_reviews(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    chosen: dict[tuple[str, str, str], dict[str, Any]] = {}
+    rank = {"github": 0, "advisory": 1}
+    for item in items:
+        key = (
+            _dir_slug(str(item.get("repository") or "")).lower(),
+            str(item.get("branch") or ""),
+            str(item.get("base_ref") or ""),
+        )
+        current = chosen.get(key)
+        if current is None:
+            chosen[key] = item
+            continue
+        item_rank = rank.get(str(item.get("channel") or ""), 2)
+        current_rank = rank.get(str(current.get("channel") or ""), 2)
+        if item_rank < current_rank:
+            chosen[key] = item
+            continue
+        if item_rank == current_rank and str(item.get("updated") or "") > str(
+            current.get("updated") or ""
+        ):
+            chosen[key] = item
+    by_pr: dict[tuple[str, str], dict[str, Any]] = {}
+    leftover: list[dict[str, Any]] = []
+    for item in chosen.values():
+        pull = str(item.get("pull_request") or "")
+        if not pull:
+            leftover.append(item)
+            continue
+        key = (_dir_slug(str(item.get("repository") or "")).lower(), pull)
+        current = by_pr.get(key)
+        if current is None:
+            by_pr[key] = item
+            continue
+        item_rank = rank.get(str(item.get("channel") or ""), 2)
+        current_rank = rank.get(str(current.get("channel") or ""), 2)
+        if item_rank < current_rank or (
+            item_rank == current_rank
+            and str(item.get("updated") or "") > str(current.get("updated") or "")
+        ):
+            leftover.append(current)
+            by_pr[key] = item
+        else:
+            leftover.append(item)
+    used_branches = {
+        (
+            _dir_slug(str(item.get("repository") or "")).lower(),
+            str(item.get("branch") or ""),
+            str(item.get("base_ref") or ""),
+        )
+        for item in by_pr.values()
+    }
+    live = list(by_pr.values())
+    for item in leftover:
+        key = (
+            _dir_slug(str(item.get("repository") or "")).lower(),
+            str(item.get("branch") or ""),
+            str(item.get("base_ref") or ""),
+        )
+        if key not in used_branches:
+            live.append(item)
+    return [
+        item
+        for item in live
+        if str(item.get("updated") or "") or item.get("status") == "active"
+    ]
 
 
 def _as_int(name: str, value: Any) -> int:
