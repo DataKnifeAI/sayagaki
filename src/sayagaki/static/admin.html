@@ -99,7 +99,7 @@
     .btn-logout:hover { background: rgba(242,239,230,.28); }
     .btn-logout.hidden { display: none; }
     main {
-      max-width: 60rem;
+      max-width: 76rem;
       margin: 0 auto;
       padding: 1.05rem 1.1rem 3.8rem;
       animation: rise .65s ease-out .18s both;
@@ -171,6 +171,46 @@
       letter-spacing: .05em;
       color: var(--muted);
     }
+    .kanban {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: .75rem;
+      margin: 0 0 1rem;
+    }
+    .kanban-col {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: .55rem;
+      padding: .75rem;
+      min-height: 14rem;
+    }
+    .kanban-col h2 {
+      margin: 0 0 .75rem;
+      font-size: .72rem;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      gap: .5rem;
+    }
+    .kanban-card {
+      background: var(--mist);
+      border: 1px solid var(--line);
+      border-radius: .4rem;
+      padding: .65rem .7rem;
+      margin: 0 0 .55rem;
+    }
+    .kanban-card strong { display: block; font-size: .92rem; }
+    .kanban-card .meta { color: var(--muted); font-size: .82rem; margin-top: .2rem; }
+    .pager { display: flex; align-items: center; gap: .65rem; margin: .85rem 0 0; }
+    .pager span { color: var(--muted); font-size: .9rem; }
+    .chart-legend {
+      display: flex; align-items: center; gap: .45rem;
+      font-size: .82rem; color: var(--muted); margin: 0 0 .4rem;
+    }
+    .chart-legend i { width: .7rem; height: .7rem; border-radius: 2px; display: inline-block; }
+    .chart-axis { fill: var(--muted); font-size: 11px; font-family: var(--font-body); }
     label {
       display: block;
       font-size: .75rem;
@@ -288,9 +328,12 @@
       padding: .85rem 1rem 1rem;
     }
     .chart h2 { margin: 0 0 .65rem; font-family: var(--font-display); font-size: 1.05rem; }
-    .chart svg { display: block; width: 100%; height: 8.5rem; }
+    .chart svg { display: block; width: 100%; height: 12.5rem; }
     .empty { color: var(--muted); font-size: .92rem; margin: .4rem 0 0; }
     td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    @media (max-width: 52rem) {
+      .kanban { grid-template-columns: 1fr; }
+    }
     @media (max-width: 40rem) {
       .hero { min-height: 12.5rem; }
       .hero h1 { font-size: 1.7rem; }
@@ -315,12 +358,13 @@
   <main>
     <nav class="trail" id="nav" role="tablist">
       <button type="button" role="tab" data-tab="dashboard" aria-selected="true">Dashboard</button>
+      <button type="button" role="tab" data-tab="history" aria-selected="false">History</button>
       <button type="button" role="tab" data-tab="metrics" aria-selected="false">Metrics</button>
       <button type="button" role="tab" data-tab="config" aria-selected="false">Config</button>
       <button type="button" role="tab" data-tab="tokens" aria-selected="false">Tokens</button>
     </nav>
     <section id="tab-dashboard" class="panel active" role="tabpanel">
-      <p class="lede">Every stored appraisal on this cluster — active, complete, and blocked.</p>
+      <p class="lede">Live board of stored appraisals. Refreshes every 15 seconds.</p>
       <div class="stats">
         <div class="stat"><span>Active</span><b id="stat-active">—</b></div>
         <div class="stat"><span>Complete</span><b id="stat-complete">—</b></div>
@@ -331,18 +375,31 @@
         <div class="stat"><span>Adjudicator</span><b id="stat-judge">—</b></div>
         <div class="stat"><span>Replicas</span><b id="stat-replicas">—</b></div>
       </div>
+      <p class="hint" id="models">Loading…</p>
+      <div class="kanban" id="kanban">
+        <div class="kanban-col" data-column="active"><h2>Active <span id="kanban-active-n">0</span></h2><div class="kanban-cards"></div></div>
+        <div class="kanban-col" data-column="blocked"><h2>Blocked <span id="kanban-blocked-n">0</span></h2><div class="kanban-cards"></div></div>
+        <div class="kanban-col" data-column="complete"><h2>Complete <span id="kanban-complete-n">0</span></h2><div class="kanban-cards"></div></div>
+      </div>
+    </section>
+    <section id="tab-history" class="panel" role="tabpanel">
+      <p class="lede">Every stored appraisal, newest first. Page through the table.</p>
       <div class="group">
         <h2>Reviews</h2>
-        <p class="hint" id="models">Loading…</p>
-        <table>
+        <table id="review-rows">
           <thead>
             <tr>
               <th>Status</th><th>Repository</th><th>Branch</th><th>Verdict</th>
               <th class="num">Rounds</th><th class="num">Cost</th><th>Summary</th>
             </tr>
           </thead>
-          <tbody id="review-rows"></tbody>
+          <tbody id="history-rows"></tbody>
         </table>
+        <div class="pager">
+          <button type="button" class="btn-ghost" id="history-prev">Previous</button>
+          <span id="history-page">1 / 1</span>
+          <button type="button" class="btn-ghost" id="history-next">Next</button>
+        </div>
       </div>
     </section>
     <section id="tab-metrics" class="panel" role="tabpanel">
@@ -460,9 +517,13 @@
     const modelsEl = document.getElementById("models");
     const whoEl = document.getElementById("who");
     const signoutEl = document.getElementById("signout");
-    const reviewRows = document.getElementById("review-rows");
+    const historyRows = document.getElementById("history-rows");
     const configForm = document.getElementById("config-form");
     const configFlash = document.getElementById("config-flash");
+    const PAGE = 20;
+    let historyItems = [];
+    let historyPage = 0;
+    let poll = 0;
 
     function token() { return localStorage.getItem(KEY) || ""; }
 
@@ -472,20 +533,63 @@
     function pct(value) {
       return Math.round((Number(value) || 0) * 100) + "%";
     }
-    function barChart(rows, valueKey, color) {
+    function hourLabel(iso) {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return String(iso || "");
+      return String(d.getUTCHours()).padStart(2, "0") + ":00";
+    }
+    function repoLabel(row) {
+      const name = String(row.repository || row.label || "");
+      const parts = name.split("/");
+      return parts[parts.length - 1] || name;
+    }
+    function barChart(rows, valueKey, color, opts) {
+      opts = opts || {};
+      const legend = opts.legend || "";
+      const yLabel = opts.yLabel || "";
+      const timeScale = !!opts.timeScale;
       if (!rows || !rows.length) return '<p class="empty">No data yet.</p>';
       const max = Math.max(1, ...rows.map((row) => Number(row[valueKey]) || 0));
-      const w = 640, h = 136, pad = 18, gap = 6;
-      const bw = Math.max(8, (w - pad * 2 - gap * (rows.length - 1)) / rows.length);
+      const w = 640, h = 200, left = 44, right = 12, top = 8, bottom = 36, gap = 3;
+      const innerW = w - left - right;
+      const innerH = h - top - bottom;
+      const bw = Math.max(4, (innerW - gap * (rows.length - 1)) / rows.length);
+      const ticks = [0, max / 2, max];
+      const axis = ticks.map((tick) => {
+        const y = top + innerH - (tick / max) * innerH;
+        return '<line class="chart-axis" x1="' + left + '" y1="' + y.toFixed(1) +
+          '" x2="' + (w - right) + '" y2="' + y.toFixed(1) +
+          '" stroke="rgba(42,50,56,.16)"/>' +
+          '<text class="chart-axis" x="' + (left - 6) + '" y="' + (y + 3).toFixed(1) +
+          '" text-anchor="end">' + (Number.isInteger(tick) ? String(tick) : tick.toFixed(2)) + '</text>';
+      }).join("");
+      const yTitle = yLabel
+        ? '<text class="chart-axis" x="12" y="' + (top + innerH / 2) +
+          '" text-anchor="middle" transform="rotate(-90 12 ' + (top + innerH / 2) + ')">' + yLabel + '</text>'
+        : "";
       const bars = rows.map((row, i) => {
         const v = Number(row[valueKey]) || 0;
-        const bh = (v / max) * (h - 36);
-        const x = pad + i * (bw + gap);
-        const y = h - 20 - bh;
+        const bh = (v / max) * innerH;
+        const x = left + i * (bw + gap);
+        const y = top + innerH - bh;
+        const label = timeScale ? hourLabel(row.hour) : repoLabel(row);
+        const show = timeScale ? (i % 3 === 0 || i === rows.length - 1) : true;
+        const tick = show
+          ? '<text class="chart-axis" x="' + (x + bw / 2).toFixed(1) + '" y="' + (h - 8) +
+            '" text-anchor="middle">' + label + '</text>'
+          : "";
         return '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + bw.toFixed(1) +
-          '" height="' + Math.max(bh, 1).toFixed(1) + '" fill="' + color + '" rx="2"/>';
+          '" height="' + Math.max(bh, 1).toFixed(1) + '" fill="' + color + '" rx="2"/>' + tick;
       }).join("");
-      return '<svg viewBox="0 0 ' + w + ' ' + h + '" role="img">' + bars + '</svg>';
+      const xTitle = timeScale
+        ? '<text class="chart-axis" x="' + (left + innerW / 2) + '" y="' + h +
+          '" text-anchor="middle">Hour (UTC)</text>'
+        : "";
+      const legendHtml = legend
+        ? '<div class="chart-legend"><i style="background:' + color + '"></i>' + legend + '</div>'
+        : "";
+      return legendHtml + '<svg viewBox="0 0 ' + w + ' ' + h + '" role="img">' +
+        yTitle + axis + bars + xTitle + '</svg>';
     }
 
     function paintStatus(status) {
@@ -504,8 +608,52 @@
       document.getElementById("stat-active").textContent = counts.active ?? "0";
       document.getElementById("stat-complete").textContent = counts.complete ?? "0";
       document.getElementById("stat-blocked").textContent = counts.blocked ?? "0";
-      reviewRows.innerHTML = "";
-      (payload.reviews || []).forEach((item) => {
+      historyItems = payload.reviews || [];
+      paintKanban(historyItems);
+      paintHistory();
+    }
+
+    function paintKanban(items) {
+      const buckets = { active: [], blocked: [], complete: [] };
+      items.forEach((item) => {
+        const key = item.status === "active" || item.status === "blocked" ? item.status : "complete";
+        buckets[key].push(item);
+      });
+      ["active", "blocked", "complete"].forEach((key) => {
+        const col = document.querySelector('[data-column="' + key + '"] .kanban-cards');
+        const n = document.getElementById("kanban-" + key + "-n");
+        if (n) n.textContent = String(buckets[key].length);
+        col.innerHTML = "";
+        if (!buckets[key].length) {
+          const empty = document.createElement("p");
+          empty.className = "empty";
+          empty.textContent = "None";
+          col.appendChild(empty);
+          return;
+        }
+        buckets[key].forEach((item) => {
+          const card = document.createElement("article");
+          card.className = "kanban-card";
+          const title = document.createElement("strong");
+          title.textContent = item.repository || "";
+          const meta = document.createElement("div");
+          meta.className = "meta";
+          meta.textContent = [item.branch, item.verdict, item.summary].filter(Boolean).join(" · ");
+          card.appendChild(title);
+          card.appendChild(meta);
+          col.appendChild(card);
+        });
+      });
+    }
+
+    function paintHistory() {
+      const total = historyItems.length;
+      const pages = Math.max(1, Math.ceil(total / PAGE));
+      if (historyPage > pages - 1) historyPage = pages - 1;
+      if (historyPage < 0) historyPage = 0;
+      const slice = historyItems.slice(historyPage * PAGE, (historyPage + 1) * PAGE);
+      historyRows.innerHTML = "";
+      slice.forEach((item) => {
         const tr = document.createElement("tr");
         const status = document.createElement("td");
         const pill = document.createElement("span");
@@ -534,8 +682,11 @@
         tr.appendChild(rounds);
         tr.appendChild(cost);
         tr.appendChild(summary);
-        reviewRows.appendChild(tr);
+        historyRows.appendChild(tr);
       });
+      document.getElementById("history-page").textContent = (historyPage + 1) + " / " + pages;
+      document.getElementById("history-prev").disabled = historyPage <= 0;
+      document.getElementById("history-next").disabled = historyPage >= pages - 1;
     }
 
     function paintMetrics(payload) {
@@ -551,8 +702,15 @@
       document.getElementById("m-cpr").textContent = money(e.cost_per_review);
       document.getElementById("m-spend").textContent = (s.hour_used || 0) + " / " + (s.hour_limit || 0);
       document.getElementById("m-tokens").textContent = t.tokens ?? "0";
-      document.getElementById("chart-hourly").innerHTML = barChart(payload.hourly || [], "count", "#b54a28");
-      document.getElementById("chart-repo").innerHTML = barChart(payload.by_repo || [], "cost_usd", "#3d6b4f");
+      document.getElementById("chart-hourly").innerHTML = barChart(payload.hourly || [], "count", "#b54a28", {
+        legend: "Admissions",
+        yLabel: "Count",
+        timeScale: true,
+      });
+      document.getElementById("chart-repo").innerHTML = barChart(payload.by_repo || [], "cost_usd", "#3d6b4f", {
+        legend: "Receipt cost",
+        yLabel: "USD",
+      });
     }
 
     function paintConfig(cfg) {
@@ -621,6 +779,8 @@
       whoEl.textContent = localStorage.getItem(USER) || "admin";
       signoutEl.classList.remove("hidden");
       loginEl.classList.add("hidden");
+      if (poll) clearInterval(poll);
+      poll = setInterval(() => { refresh().catch(() => {}); }, 15000);
     }
 
     async function boot() {
@@ -636,6 +796,14 @@
       }
     }
 
+    document.getElementById("history-prev").onclick = () => {
+      historyPage -= 1;
+      paintHistory();
+    };
+    document.getElementById("history-next").onclick = () => {
+      historyPage += 1;
+      paintHistory();
+    };
     document.getElementById("nav").onclick = (event) => {
       const btn = event.target.closest("[data-tab]");
       if (!btn) return;

@@ -1,10 +1,12 @@
 import json
 import threading
+from datetime import UTC, datetime
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from sayagaki.config import Settings
+from sayagaki.console import metrics
 from sayagaki.server import AuthConfig, _handler
 from sayagaki.spend import record_review
 from sayagaki.store import save_state
@@ -284,7 +286,34 @@ def test_admin_html_has_dashboard_metrics_and_config_tabs(tmp_path: Path) -> Non
         assert 'id="review-rows"' in body
         assert 'id="metrics-charts"' in body
         assert 'id="config-form"' in body
+        assert 'id="kanban"' in body
+        assert 'data-column="active"' in body
+        assert 'data-tab="history"' in body
+        assert 'id="history-rows"' in body
+        assert 'id="history-page"' in body
+        assert "chart-legend" in body
+        assert "chart-axis" in body
+        assert "setInterval" in body
     finally:
         conn.close()
         server.shutdown()
         server.server_close()
+
+
+def test_metrics_hourly_fills_24h_time_scale(tmp_path: Path) -> None:
+    record_review(
+        tmp_path / "spend.json",
+        repository="DataKnifeAI/sayagaki",
+        head_sha="abc123",
+        channel="github",
+        pr_key="pr:5",
+    )
+    stamp = datetime.now(UTC)
+    payload = metrics(tmp_path, _settings(tmp_path), now=stamp)
+    hours = payload["hourly"]
+    assert len(hours) == 24
+    parsed = [datetime.fromisoformat(row["hour"]) for row in hours]
+    hour = stamp.replace(minute=0, second=0, microsecond=0)
+    assert parsed[-1] == hour
+    assert [(parsed[i] - parsed[i - 1]).total_seconds() for i in range(1, 24)] == [3600] * 23
+    assert sum(int(row["count"]) for row in hours) >= 1

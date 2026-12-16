@@ -172,7 +172,14 @@ def metrics(state_root: Path, settings: Settings, *, now: datetime | None = None
             day_used += 1
             bucket = created.replace(minute=0, second=0, microsecond=0).isoformat()
             hourly_map[bucket] += 1
-    hourly = [{"hour": hour, "count": hourly_map[hour]} for hour in sorted(hourly_map)]
+    hour = stamp.replace(minute=0, second=0, microsecond=0)
+    hourly = [
+        {
+            "hour": (hour - timedelta(hours=offset)).isoformat(),
+            "count": hourly_map.get((hour - timedelta(hours=offset)).isoformat(), 0),
+        }
+        for offset in range(23, -1, -1)
+    ]
     call_ok_rate = (ok_calls / calls) if calls else 0.0
     coverage_rate = (covered / len(items)) if items else 0.0
     avg_latency = (latency / calls) if calls else 0.0
