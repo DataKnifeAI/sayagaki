@@ -96,6 +96,7 @@ def test_reviews_list_active_and_complete(tmp_path: Path) -> None:
                     "verdict": "request_changes",
                     "summary": "secret in app.py",
                     "coverage_complete": True,
+                    "updated": "2026-12-16T01:00:00+00:00",
                     "findings": [
                         {"fingerprint": "fp1", "blocking": True, "title": "secret"},
                         {"fingerprint": "fp2", "blocking": False, "title": "style"},
@@ -194,6 +195,189 @@ def test_reviews_list_links_github_pull_request(tmp_path: Path) -> None:
         assert item["html_url"] == "https://github.com/DataKnifeAI/sayagaki/pull/25"
         assert item["updated"] == "2026-12-16T04:00:00+00:00"
         assert item["open_findings"][0]["title"] == "note"
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_reviews_list_is_latest_github_row_per_branch(tmp_path: Path) -> None:
+    save_state(
+        tmp_path / "DataKnifeAI-freya-web" / "state.json",
+        {
+            "reviews": {
+                "fix/topic|origin/main": {
+                    "rounds": 1,
+                    "last_head": "abc123",
+                    "verdict": "request_changes",
+                    "summary": "pin",
+                    "coverage_complete": True,
+                    "updated": "2026-12-16T04:00:00+00:00",
+                    "findings": [{"fingerprint": "fp1", "blocking": True, "title": "pin"}],
+                    "calls": [],
+                }
+            }
+        },
+    )
+    save_state(
+        tmp_path / "__advisory__" / "DataKnifeAI-freya-web" / "state.json",
+        {
+            "reviews": {
+                "fix/topic|origin/main": {
+                    "rounds": 2,
+                    "last_head": "def456",
+                    "verdict": "comment",
+                    "summary": "laptop",
+                    "coverage_complete": True,
+                    "findings": [],
+                    "calls": [],
+                }
+            }
+        },
+    )
+    server, conn = _start(tmp_path)
+    try:
+        status, _, raw = _admin(conn, "GET", "/v1/reviews")
+        assert status == 200
+        payload = json.loads(raw)
+        assert payload["counts"]["total"] == 1
+        assert payload["counts"]["blocked"] == 1
+        assert payload["counts"]["complete"] == 0
+        assert len(payload["reviews"]) == 1
+        item = payload["reviews"][0]
+        assert item["channel"] == "github"
+        assert item["status"] == "blocked"
+        assert item["branch"] == "fix/topic"
+        assert len(payload["history"]) == 2
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_reviews_list_joins_spend_identity(tmp_path: Path) -> None:
+    save_state(
+        tmp_path / "DataKnifeAI-sayagaki" / "state.json",
+        {
+            "reviews": {
+                "fix/admin-review-notes|origin/main": {
+                    "rounds": 1,
+                    "last_head": "abc123",
+                    "verdict": "comment",
+                    "summary": "ok",
+                    "coverage_complete": True,
+                    "findings": [],
+                    "calls": [],
+                }
+            }
+        },
+    )
+    stamp = datetime(2026, 12, 16, 4, 7, 30, tzinfo=UTC)
+    record_review(
+        tmp_path / "spend.json",
+        repository="DataKnifeAI/sayagaki",
+        head_sha="abc123",
+        channel="github",
+        pr_key="pr:25",
+        now=stamp,
+    )
+    server, conn = _start(tmp_path)
+    try:
+        status, _, raw = _admin(conn, "GET", "/v1/reviews")
+        assert status == 200
+        item = json.loads(raw)["reviews"][0]
+        assert item["pull_request"] == "25"
+        assert item["html_url"] == "https://github.com/DataKnifeAI/sayagaki/pull/25"
+        assert item["repository"] == "DataKnifeAI/sayagaki"
+        assert item["updated"].startswith("2026-12-16T04:07:30")
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_reviews_list_prefers_spend_sha_over_later_branch(tmp_path: Path) -> None:
+    save_state(
+        tmp_path / "DataKnifeAI-sayagaki" / "state.json",
+        {
+            "reviews": {
+                "fix/admin-review-notes|origin/main": {
+                    "rounds": 1,
+                    "last_head": "abc123",
+                    "verdict": "comment",
+                    "summary": "ok",
+                    "coverage_complete": True,
+                    "findings": [],
+                    "calls": [],
+                }
+            }
+        },
+    )
+    record_review(
+        tmp_path / "spend.json",
+        repository="DataKnifeAI/sayagaki",
+        head_sha="abc123",
+        channel="github",
+        pr_key="pr:25",
+        now=datetime(2026, 12, 16, 4, 0, tzinfo=UTC),
+    )
+    record_review(
+        tmp_path / "spend.json",
+        repository="DataKnifeAI/sayagaki",
+        head_sha="other",
+        channel="github",
+        pr_key="branch:fix/admin-review-notes",
+        now=datetime(2026, 12, 16, 5, 0, tzinfo=UTC),
+    )
+    server, conn = _start(tmp_path)
+    try:
+        status, _, raw = _admin(conn, "GET", "/v1/reviews")
+        assert status == 200
+        item = json.loads(raw)["reviews"][0]
+        assert item["pull_request"] == "25"
+        assert item["html_url"] == "https://github.com/DataKnifeAI/sayagaki/pull/25"
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_reviews_list_keeps_stale_complete_in_history_only(tmp_path: Path) -> None:
+    save_state(
+        tmp_path / "DataKnifeAI-sayagaki" / "state.json",
+        {
+            "reviews": {
+                "old/merged|origin/main": {
+                    "rounds": 1,
+                    "last_head": "aaa",
+                    "verdict": "request_changes",
+                    "summary": "stale",
+                    "coverage_complete": True,
+                    "findings": [],
+                    "calls": [],
+                },
+                "wip|origin/main": {
+                    "rounds": 1,
+                    "last_head": "bbb",
+                    "verdict": "comment",
+                    "summary": "running",
+                    "coverage_complete": False,
+                    "findings": [],
+                    "calls": [],
+                },
+            }
+        },
+    )
+    server, conn = _start(tmp_path)
+    try:
+        status, _, raw = _admin(conn, "GET", "/v1/reviews")
+        assert status == 200
+        payload = json.loads(raw)
+        assert payload["counts"]["total"] == 1
+        assert payload["counts"]["active"] == 1
+        assert payload["counts"]["blocked"] == 0
+        assert payload["reviews"][0]["branch"] == "wip"
+        assert len(payload["history"]) == 2
     finally:
         conn.close()
         server.shutdown()
@@ -356,6 +540,9 @@ def test_admin_html_has_dashboard_metrics_and_config_tabs(tmp_path: Path) -> Non
         assert 'value="25"' in body
         assert 'value="50"' in body
         assert 'value="100"' in body
+        assert "payload.history" in body
+        assert "payload.reviews" in body
+        assert "paintKanban(liveItems)" in body
         assert 'id="review-detail"' in body
         assert 'id="review-pr"' in body
         assert "html_url" in body
