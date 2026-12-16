@@ -126,7 +126,8 @@ def test_sayagaki_review_caller_points_at_github_workflows() -> None:
     assert "97c368455ac365e8b3e0f4e207aff55b0379fac7" not in text
     assert "2dfd37bbadef8383aa4b8e1548fdb766a35b4426" not in text
     assert "90d8ffc49c8cf92f1f3b3007439e41496a94672e" not in text
-    assert "vars.SAYAGAKI_REF" in text
+    assert "sayagaki_ref: main" in text
+    assert "vars.SAYAGAKI_REF" not in text
     assert "wait_for: make verify" in text
     assert "checks: read" in text
     assert "actions: read" in text

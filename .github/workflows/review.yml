@@ -32,8 +32,8 @@ jobs:
       SAYAGAKI_GH_APP_PRIVATE_KEY: ${{ secrets.SAYAGAKI_GH_APP_PRIVATE_KEY }}
     with:
       runner: ${{ vars.SAYAGAKI_RUNNER || 'dkai-nprd' }}
-      # Org SAYAGAKI_REF (tag preferred). Never the pull request head.
-      sayagaki_ref: ${{ vars.SAYAGAKI_REF || 'main' }}
+      # Trusted publisher pin: default branch, never the pull request head.
+      sayagaki_ref: main
       again: ${{ github.event_name == 'workflow_dispatch' && inputs.again }}
       # Review draft PRs. Merge is still gated by the GitHub review event.
       review_drafts: true
