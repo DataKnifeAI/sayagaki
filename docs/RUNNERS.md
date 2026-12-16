@@ -75,7 +75,7 @@ on:
 
 jobs:
   review:
-    uses: DataKnifeAI/github-workflows/.github/workflows/reusable-sayagaki-review.yml@v1
+    uses: DataKnifeAI/github-workflows/.github/workflows/sayagaki-review.yml@v1
     secrets:
       SAYAGAKI_API_TOKEN: ${{ secrets.SAYAGAKI_API_TOKEN }}
     with:
