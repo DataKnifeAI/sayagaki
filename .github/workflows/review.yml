@@ -17,83 +17,21 @@ on:
 permissions:
   contents: read
   pull-requests: write
+  checks: read
+  actions: read
 
 jobs:
   review:
+    if: >-
+      github.event_name != 'issue_comment' ||
+      github.event.issue.pull_request.url != null
     uses: DataKnifeAI/github-workflows/.github/workflows/sayagaki-review.yml@main
     secrets:
       SAYAGAKI_API_TOKEN: ${{ secrets.SAYAGAKI_API_TOKEN }}
       SAYAGAKI_GH_APP_PRIVATE_KEY: ${{ secrets.SAYAGAKI_GH_APP_PRIVATE_KEY }}
     with:
       runner: ${{ vars.SAYAGAKI_RUNNER || 'dkai-nprd' }}
-      # github-workflows main after #11: reusable default sayagaki_ref is a
-      # tag or branch. Pin the publisher to this repository's main, never
-      # the pull request head.
-      sayagaki_ref: main
+      sayagaki_ref: ${{ vars.SAYAGAKI_REF || 'main' }}
       again: ${{ github.event_name == 'workflow_dispatch' && inputs.again }}
-      review_drafts: ${{ vars.SAYAGAKI_REVIEW_DRAFTS == 'true' }}
-
-  # The reusable action publishes only on pull_request events. A manual
-  # dispatch still needs to post the stored appraisal so CHANGES_REQUESTED
-  # can be replaced by a later APPROVE.
-  publish-dispatch:
-    needs: review
-    # Older publishers exit 2 on request_changes after the appraisal is stored.
-    # Publish that replay too. A current publisher exits 0 and still posts the review.
-    if: always() && github.event_name == 'workflow_dispatch' && needs.review.result != 'cancelled' && needs.review.result != 'skipped'
-    runs-on: ${{ vars.SAYAGAKI_RUNNER || 'dkai-nprd' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: ${{ github.sha }}
-      - uses: actions/checkout@v4
-        with:
-          repository: DataKnifeAI/sayagaki
-          path: sayagaki-publisher
-          ref: main
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install Sayagaki publisher
-        env:
-          SAYAGAKI_PUBLISHER_PATH: ${{ github.workspace }}/sayagaki-publisher
-          PYTHONPATH: ${{ github.workspace }}/sayagaki-publisher/src
-          PYTHONSAFEPATH: "1"
-        run: python3 -P -m sayagaki github-install
-      - name: Replay the stored appraisal
-        id: replay
-        continue-on-error: true
-        env:
-          SAYAGAKI_URL: ${{ vars.SAYAGAKI_URL }}
-          SAYAGAKI_API_TOKEN: ${{ secrets.SAYAGAKI_API_TOKEN }}
-          BASE_REF: main
-          HEAD_SHA: ${{ github.sha }}
-          PR_HEAD_SHA: ${{ github.sha }}
-          REVIEW_JSON: ${{ runner.temp }}/sayagaki-review.json
-          REVIEW_REPO: ${{ github.workspace }}
-          REPLAY: "true"
-        run: >-
-          bash -c 'set +e; sayagaki github-review --replay; code=$?;
-          echo "exit_code=$code" >> "$GITHUB_OUTPUT"; exit "$code"'
-      - name: Mint the org GitHub App token
-        if: vars.SAYAGAKI_GH_APP_ID != ''
-        id: app-token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ vars.SAYAGAKI_GH_APP_ID }}
-          private-key: ${{ secrets.SAYAGAKI_GH_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-      - name: Submit the pull request review
-        if: steps.replay.outputs.exit_code == '0' || steps.replay.outputs.exit_code == '2'
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
-          APPROVE: "true"
-          HEAD_SHA: ${{ github.sha }}
-          PR_HEAD_SHA: ${{ github.sha }}
-          REVIEW_JSON: ${{ runner.temp }}/sayagaki-review.json
-        run: sayagaki github-publish
-      - name: Fail the job on review failure
-        # Exit 2 is a published request-changes appraisal. Merge stays gated by that review.
-        if: steps.replay.outputs.exit_code != '0' && steps.replay.outputs.exit_code != '2'
-        run: exit ${{ steps.replay.outputs.exit_code }}
+      review_drafts: true
+      wait_for: make verify
