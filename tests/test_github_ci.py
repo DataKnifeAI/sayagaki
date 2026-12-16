@@ -111,7 +111,11 @@ def test_github_check_config_runs_without_package_dependencies() -> None:
 
 def test_sayagaki_review_caller_points_at_github_workflows() -> None:
     text = (ROOT / ".github/workflows/review.yml").read_text(encoding="utf-8")
-    assert "DataKnifeAI/github-workflows/.github/workflows/reusable-sayagaki-review.yml" in text
+    assert (
+        "DataKnifeAI/github-workflows/.github/workflows/sayagaki-review.yml@main"
+        in text
+    )
+    assert "reusable-sayagaki-review.yml" not in text
     assert "sayagaki_ref:" in text
     # dc8a87f returned 2 on request_changes; the action fails any nonzero exit.
     assert "dc8a87f8361054fa4423eb904fa1175994171589" not in text
@@ -122,8 +126,9 @@ def test_sayagaki_review_caller_points_at_github_workflows() -> None:
     assert "97c368455ac365e8b3e0f4e207aff55b0379fac7" not in text
     assert "2dfd37bbadef8383aa4b8e1548fdb766a35b4426" not in text
     assert "90d8ffc49c8cf92f1f3b3007439e41496a94672e" not in text
-    assert "reusable-sayagaki-review.yml@main" in text
     assert "sayagaki_ref: main" in text
+    assert "issue_comment" in text
+    assert "pull_request_review_comment" in text
     assert "SAYAGAKI_GH_APP_PRIVATE_KEY" in text
     assert "create-github-app-token" in text
     assert not (ROOT / ".github/workflows/reusable-review.yml").exists()
@@ -132,17 +137,37 @@ def test_sayagaki_review_caller_points_at_github_workflows() -> None:
 
 @pytest.mark.skipif(not WORKFLOWS_ROOT.is_dir(), reason="sibling github-workflows checkout")
 def test_reusable_workflow_delegates_to_composite_action() -> None:
-    text = (
-        WORKFLOWS_ROOT / ".github/workflows/reusable-sayagaki-review.yml"
-    ).read_text(encoding="utf-8")
+    path = WORKFLOWS_ROOT / ".github/workflows/sayagaki-review.yml"
+    text = path.read_text(encoding="utf-8")
+    assert "name: Sayagaki review\n" in text
+    assert "name: Reusable" not in text
+    assert "Reusable Sayagaki" not in text
     assert (
-        "DataKnifeAI/github-workflows/.github/actions/sayagaki-review@" in text
+        "DataKnifeAI/github-workflows/.github/actions/sayagaki-review@main"
+        in text
     )
     assert "uses: ./.github/actions/sayagaki-review" not in text
     assert "run:" not in text
     assert "issue_comment" in text
     assert "@sayagaki" in text
     assert "@dkai-sayagaki" in text
+    assert "3cab3a8e0b764425dd54697c59a63cadff11dce7" not in text
+    assert "6a4664f7d605b54ea9d44e5502fbb004d4ad4eeb" not in text
+
+
+@pytest.mark.skipif(not WORKFLOWS_ROOT.is_dir(), reason="sibling github-workflows checkout")
+def test_legacy_reusable_workflow_name_forwards() -> None:
+    text = (
+        WORKFLOWS_ROOT / ".github/workflows/reusable-sayagaki-review.yml"
+    ).read_text(encoding="utf-8")
+    assert "name: Sayagaki review\n" in text
+    assert "Reusable Sayagaki" not in text
+    assert (
+        "DataKnifeAI/github-workflows/.github/workflows/sayagaki-review.yml@main"
+        in text
+    )
+    assert "run:" not in text
+    assert "3cab3a8e0b764425dd54697c59a63cadff11dce7" not in text
 
 
 @pytest.mark.skipif(not WORKFLOWS_ROOT.is_dir(), reason="sibling github-workflows checkout")
