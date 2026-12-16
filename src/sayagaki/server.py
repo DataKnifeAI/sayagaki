@@ -235,9 +235,14 @@ def _handler(settings: Settings, state_root: Path, auth: AuthConfig | str):
                     return
                 role = str(payload.get("role") or "review").strip() or "review"
                 channel = str(payload.get("channel") or "mcp").strip() or "mcp"
+                ttl_raw = payload.get("ttl_days", 90)
                 try:
                     record, plaintext = create_token(
-                        auth.tokens_root, name=name, role=role, channel=channel
+                        auth.tokens_root,
+                        name=name,
+                        role=role,
+                        channel=channel,
+                        ttl_days=ttl_raw,
                     )
                 except ValueError as exc:
                     self._send(400, {"error": str(exc)})

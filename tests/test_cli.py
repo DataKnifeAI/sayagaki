@@ -1,5 +1,6 @@
 import json
 import subprocess
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from sayagaki.cli import main
@@ -32,6 +33,9 @@ def test_token_create_list_revoke(tmp_path: Path, capsys, monkeypatch) -> None:
     assert code == 0
     assert created["token"].startswith("sgk_")
     assert created["name"] == "github-org"
+    created_at = datetime.fromisoformat(created["created"])
+    expires = datetime.fromisoformat(created["expires"])
+    assert (expires - created_at) == timedelta(days=90)
     plaintext = created["token"]
 
     code = main(["token", "list"])

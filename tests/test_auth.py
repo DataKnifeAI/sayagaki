@@ -1,6 +1,7 @@
 import base64
 import json
 import threading
+from datetime import datetime, timedelta
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -103,6 +104,26 @@ def test_review_token_can_review_but_cannot_mint(tmp_path: Path) -> None:
         )
         assert status == 403
         assert "admin" in denied["error"]
+        status, minted = _json(
+            conn,
+            "POST",
+            "/v1/tokens",
+            body={"name": "ci-runner", "channel": "github", "ttl_days": 30},
+            headers={"Authorization": "Bearer root-token"},
+        )
+        assert status == 201
+        created_at = datetime.fromisoformat(minted["created"])
+        expires = datetime.fromisoformat(minted["expires"])
+        assert (expires - created_at) == timedelta(days=30)
+        status, bad = _json(
+            conn,
+            "POST",
+            "/v1/tokens",
+            body={"name": "too-long", "ttl_days": 400},
+            headers={"Authorization": "Bearer root-token"},
+        )
+        assert status == 400
+        assert "365" in bad["error"]
     finally:
         conn.close()
         server.shutdown()

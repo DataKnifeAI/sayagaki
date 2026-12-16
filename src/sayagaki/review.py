@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 
 from sayagaki.config import Settings
 from sayagaki.diff import ReviewDiff, snapshot_digest
@@ -517,6 +518,17 @@ def run_review(
             reviewed_chars=len(diff.text),
             calls=calls,
         )
+        pr_key = str(settings.spend_pr or "")
+        prior = previous or {}
+        if pr_key.startswith("pr:"):
+            record["pull_request"] = pr_key[3:]
+        elif str(prior.get("pull_request") or "").strip():
+            record["pull_request"] = str(prior.get("pull_request") or "").strip()
+        if settings.spend_repository:
+            record["repository"] = settings.spend_repository
+        elif str(prior.get("repository") or "").strip():
+            record["repository"] = str(prior.get("repository") or "").strip()
+        record["updated"] = datetime.now(UTC).isoformat()
         if save_review_record(
             settings.state_path,
             key,

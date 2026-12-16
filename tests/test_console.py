@@ -147,9 +147,53 @@ def test_reviews_list_active_and_complete(tmp_path: Path) -> None:
         assert blocked["branch"] == "topic"
         assert blocked["blocking"] == 1
         assert blocked["cost_usd"] == 0.01
+        assert blocked["pull_request"] == ""
+        assert blocked["html_url"] == ""
         active = by_status["active"]
         assert active["channel"] == "advisory"
         assert active["coverage_complete"] is False
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_reviews_list_links_github_pull_request(tmp_path: Path) -> None:
+    save_state(
+        tmp_path / "DataKnifeAI-sayagaki" / "state.json",
+        {
+            "reviews": {
+                "topic|origin/main": {
+                    "rounds": 1,
+                    "last_head": "abc123",
+                    "verdict": "comment",
+                    "summary": "ok",
+                    "coverage_complete": True,
+                    "pull_request": "25",
+                    "repository": "DataKnifeAI/sayagaki",
+                    "updated": "2026-12-16T04:00:00+00:00",
+                    "findings": [
+                        {
+                            "fingerprint": "fp1",
+                            "blocking": False,
+                            "title": "note",
+                            "path": "a.py",
+                        }
+                    ],
+                    "calls": [],
+                }
+            }
+        },
+    )
+    server, conn = _start(tmp_path)
+    try:
+        status, _, raw = _admin(conn, "GET", "/v1/reviews")
+        assert status == 200
+        item = json.loads(raw)["reviews"][0]
+        assert item["pull_request"] == "25"
+        assert item["html_url"] == "https://github.com/DataKnifeAI/sayagaki/pull/25"
+        assert item["updated"] == "2026-12-16T04:00:00+00:00"
+        assert item["open_findings"][0]["title"] == "note"
     finally:
         conn.close()
         server.shutdown()
@@ -307,6 +351,24 @@ def test_admin_html_has_dashboard_metrics_and_config_tabs(tmp_path: Path) -> Non
         assert body.count("clearInterval") >= 2
         assert 'raw + "Z"' in body
         assert "payload.counts" not in body
+        assert 'id="kanban-limit"' in body
+        assert 'value="10"' in body
+        assert 'value="25"' in body
+        assert 'value="50"' in body
+        assert 'value="100"' in body
+        assert 'id="review-detail"' in body
+        assert 'id="review-pr"' in body
+        assert "html_url" in body
+        assert "open_findings" in body
+        assert 'name="scout_a"' in body and "<select name=\"scout_a\"" in body
+        assert "<select name=\"scout_b\"" in body
+        assert "<select name=\"adjudicator\"" in body
+        assert "model_options" in body
+        assert 'name="ttl_days"' in body
+        assert 'max="365"' in body
+        assert 'value="90"' in body
+        assert "chart-plot" in body
+        assert "rotate(-40" in body
     finally:
         conn.close()
         server.shutdown()
