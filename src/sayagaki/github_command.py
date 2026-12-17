@@ -10,6 +10,10 @@ COMMAND_RE = re.compile(
     r"^\s*@(?:sayagaki|dkai-sayagaki)\s+(resolve|approve)\s*$",
     re.IGNORECASE,
 )
+REVIEW_RE = re.compile(
+    r"^\s*@(?:sayagaki|dkai-sayagaki)\s+review(?:\s+(.*?))?\s*$",
+    re.IGNORECASE,
+)
 WRITE_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 BOT_LOGINS = {"dkai-sayagaki", "dkai-sayagaki[bot]", "github-actions", "github-actions[bot]"}
 
@@ -20,10 +24,11 @@ class ReviewCommand:
     scope: str
     pull_request: str
     in_reply_to_id: int | None = None
+    reason: str = ""
 
 
 def parse_review_command(event: dict[str, Any]) -> ReviewCommand | None:
-    """Return a resolve/approve command, or None when the comment is not one."""
+    """Return a resolve, approve, or review command, or None when the comment is not one."""
     if str(event.get("action") or "") != "created":
         return None
     comment = event.get("comment")
@@ -35,10 +40,13 @@ def parse_review_command(event: dict[str, Any]) -> ReviewCommand | None:
     association = str(comment.get("author_association") or "").upper()
     if association not in WRITE_ASSOCIATIONS:
         return None
-    match = COMMAND_RE.match(str(comment.get("body") or ""))
-    if match is None:
+    body = str(comment.get("body") or "")
+    match = COMMAND_RE.match(body)
+    review_match = None if match is not None else REVIEW_RE.match(body)
+    if match is None and review_match is None:
         return None
-    action = match.group(1).lower()
+    action = match.group(1).lower() if match is not None else "review"
+    reason = (review_match.group(1) or "").strip() if review_match is not None else ""
     in_reply = comment.get("in_reply_to_id")
     try:
         reply_id = int(in_reply) if in_reply is not None else None
@@ -59,7 +67,7 @@ def parse_review_command(event: dict[str, Any]) -> ReviewCommand | None:
     issue = event.get("issue")
     if isinstance(issue, dict) and "pull_request" not in issue:
         return None
-    return ReviewCommand(action=action, scope="all", pull_request=pull_request)
+    return ReviewCommand(action=action, scope="all", pull_request=pull_request, reason=reason)
 
 
 def _pull_request_number(event: dict[str, Any]) -> str:

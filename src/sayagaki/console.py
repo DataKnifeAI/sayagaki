@@ -24,6 +24,7 @@ CONFIG_FIELDS = (
     "max_reviews_per_hour",
     "max_reviews_per_pr_per_hour",
     "max_reviews_per_repo_per_day",
+    "max_review_recoveries_per_pr_per_hour",
 )
 _EFFORTS = {"low", "medium", "high"}
 _FLOAT_FIELDS = {"timeout_s"}
@@ -33,6 +34,7 @@ _INT_FIELDS = {
     "max_reviews_per_hour",
     "max_reviews_per_pr_per_hour",
     "max_reviews_per_repo_per_day",
+    "max_review_recoveries_per_pr_per_hour",
 }
 
 
@@ -661,7 +663,10 @@ def _as_int(name: str, value: Any) -> int:
                 raise TypeError
         except (TypeError, ValueError):
             raise ValueError(f"{name} must be an integer") from None
-    if name != "max_reviews_per_repo_per_day" and value <= 0:
+    if (
+        name not in {"max_reviews_per_repo_per_day", "max_review_recoveries_per_pr_per_hour"}
+        and value <= 0
+    ):
         raise ValueError(f"{name} must be greater than 0")
     if value < 0:
         raise ValueError(f"{name} must be greater than or equal to 0")

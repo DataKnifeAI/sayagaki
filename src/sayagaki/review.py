@@ -296,6 +296,8 @@ def run_review(
     verify: bool,
     gates_only: bool,
     again: bool,
+    recovery: bool = False,
+    reason: str = "",
 ) -> Appraisal:
     state = load_state(settings.state_path)
     key = review_key(diff.branch, diff.base_ref)
@@ -347,6 +349,9 @@ def run_review(
                 channel=settings.spend_channel,
                 pr_key=settings.spend_pr or diff.branch,
                 pr_hour_limit=settings.max_reviews_per_pr_per_hour,
+                recovery=recovery,
+                recovery_limit=settings.max_review_recoveries_per_pr_per_hour,
+                reason=reason,
             )
             if blocked:
                 raise SpendLimit(blocked)

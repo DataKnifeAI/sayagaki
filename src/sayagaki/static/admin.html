@@ -573,6 +573,7 @@
         <div class="row">
           <label>Reviews / hour <input name="max_reviews_per_hour" type="number" min="1" required></label>
           <label>Reviews / PR / hour <input name="max_reviews_per_pr_per_hour" type="number" min="1" required></label>
+          <label>PR recovery / hour (0 off) <input name="max_review_recoveries_per_pr_per_hour" type="number" min="0" required></label>
           <label>Reviews / repo / day (0 off) <input name="max_reviews_per_repo_per_day" type="number" min="0" required></label>
         </div>
         <div class="row">
@@ -1296,6 +1297,7 @@
       const numbers = new Set([
         "timeout_s", "max_diff_chars", "max_rounds",
         "max_reviews_per_hour", "max_reviews_per_pr_per_hour",
+        "max_review_recoveries_per_pr_per_hour",
         "max_reviews_per_repo_per_day",
       ]);
       const payload = {};

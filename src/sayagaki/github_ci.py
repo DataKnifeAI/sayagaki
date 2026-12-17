@@ -127,6 +127,11 @@ def github_review(*, replay: bool = False) -> int:
     replay = replay or os.environ.get("REPLAY", "false").lower() == "true"
     again = os.environ.get("AGAIN", "false").lower() == "true"
     payload["again"] = again
+    recovery = os.environ.get("RECOVERY", "false").lower() == "true"
+    payload["recovery"] = recovery
+    reason = os.environ.get("REVIEW_REASON", "").strip()
+    if reason:
+        payload["reason"] = reason
     if replay:
         payload["replay"] = True
     request = urllib.request.Request(
@@ -291,7 +296,7 @@ def github_publish() -> int:
 
 
 def github_command() -> int:
-    """Dismiss stored findings from an @sayagaki comment and republish the review."""
+    """Dismiss stored findings from an @sayagaki comment, or start a recovery review."""
     require_publisher()
     event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
     if not event_path or not Path(event_path).is_file():
@@ -357,6 +362,18 @@ def github_command() -> int:
     os.environ["PR_NUMBER"] = command.pull_request
     os.environ["PR_HEAD_SHA"] = head_sha
     os.environ["HEAD_SHA"] = head_sha
+    os.environ["GITHUB_HEAD_REF"] = branch
+    if not os.environ.get("BASE_REF", "").strip():
+        os.environ["BASE_REF"] = base_ref
+    if command.action == "review":
+        os.environ["AGAIN"] = "true"
+        os.environ["RECOVERY"] = "true"
+        if command.reason:
+            os.environ["REVIEW_REASON"] = command.reason
+        result = github_review()
+        if result != 0:
+            return result
+        return github_publish()
     try:
         threads = _sayagaki_threads(repo, command.pull_request, headers)
     except urllib.error.HTTPError as exc:
