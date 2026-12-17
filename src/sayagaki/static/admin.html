@@ -722,6 +722,11 @@
       if (Math.abs(tick) >= 1) return tick.toFixed(2);
       return tick.toFixed(4);
     }
+    function moneyTick(tick) {
+      if (!(Number(tick) > 0)) return "$0";
+      if (Math.abs(tick) >= 1) return "$" + tick.toFixed(2);
+      return "$" + tick.toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
+    }
     function chartMax(values) {
       const raw = Math.max(0, ...values.map((v) => Number(v) || 0));
       if (!(raw > 0)) return 1;
@@ -731,15 +736,22 @@
       const nice = n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10;
       return nice * mag;
     }
-    function chartAxis(max, left, right, top, innerH, w) {
-      const ticks = [0, max / 2, max];
-      return ticks.map((tick) => {
-        const y = top + innerH - (tick / max) * innerH;
+    function spendMax(values) {
+      const raw = Math.max(0, ...values.map((v) => Number(v) || 0));
+      if (!(raw > 0)) return 1;
+      return raw * 1.08;
+    }
+    function chartAxis(max, left, right, top, innerH, w, moneyAxis) {
+      const fracs = moneyAxis ? [0, 0.25, 0.5, 0.75, 1] : [0, 0.5, 1];
+      return fracs.map((frac) => {
+        const tick = max * frac;
+        const y = top + innerH - frac * innerH;
+        const label = moneyAxis ? moneyTick(tick) : formatTick(tick);
         return '<line class="chart-axis" x1="' + left + '" y1="' + y.toFixed(1) +
           '" x2="' + (w - right) + '" y2="' + y.toFixed(1) +
           '" stroke="rgba(42,50,56,.16)"/>' +
           '<text class="chart-axis" x="' + (left - 8) + '" y="' + (y + 3).toFixed(1) +
-          '" text-anchor="end">' + formatTick(tick) + '</text>';
+          '" text-anchor="end">' + label + '</text>';
       }).join("");
     }
     function barChart(rows, valueKey, color, opts) {
@@ -749,8 +761,10 @@
       const timeScale = !!opts.timeScale;
       const range = opts.range || "";
       if (!rows || !rows.length) return '<p class="empty">No data yet.</p>';
-      const max = chartMax(rows.map((row) => row[valueKey]));
-      const w = 640, h = 260, left = 64, right = 16, top = 28, bottom = 72, gap = 3;
+      const moneyAxis = valueKey === "cost_usd";
+      const values = rows.map((row) => row[valueKey]);
+      const max = moneyAxis ? spendMax(values) : chartMax(values);
+      const w = 640, h = 260, left = moneyAxis ? 72 : 64, right = 16, top = 28, bottom = 72, gap = 3;
       const innerW = w - left - right;
       const innerH = h - top - bottom;
       const bw = Math.max(4, (innerW - gap * (rows.length - 1)) / rows.length);
@@ -759,7 +773,7 @@
         if (range) return seriesLabel(range, row.start);
         return timeScale ? hourLabel(row.hour || row.start) : repoLabel(row);
       });
-      const axis = chartAxis(max, left, right, top, innerH, w);
+      const axis = chartAxis(max, left, right, top, innerH, w, moneyAxis);
       const yTitle = yLabel
         ? '<text class="chart-axis" x="14" y="' + (top + innerH / 2) +
           '" text-anchor="middle" transform="rotate(-90 14 ' + (top + innerH / 2) + ')">' + yLabel + '</text>'
@@ -800,7 +814,7 @@
       const innerH = h - top - bottom;
       const bw = Math.max(4, (innerW - gap * (rows.length - 1)) / rows.length);
       const skip = opts.skip || (rows.length > 16 ? 4 : (rows.length > 12 ? 2 : 1));
-      const axis = chartAxis(max, left, right, top, innerH, w);
+      const axis = chartAxis(max, left, right, top, innerH, w, false);
       const yTitle = '<text class="chart-axis" x="14" y="' + (top + innerH / 2) +
         '" text-anchor="middle" transform="rotate(-90 14 ' + (top + innerH / 2) + ')">Reviews</text>';
       const bars = rows.map((row, i) => {

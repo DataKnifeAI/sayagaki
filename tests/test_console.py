@@ -828,6 +828,9 @@ def test_admin_html_has_efficiency_charts_and_time_scale(tmp_path: Path) -> None
         assert "metrics-focus" not in body
         assert "metrics-hover-head" not in body
         assert "function chartMax" in body
+        assert "function spendMax" in body
+        assert "function moneyTick" in body
+        assert "raw * 1.08" in body
         assert "Math.max(1, ...rows.map" not in body
     finally:
         conn.close()
