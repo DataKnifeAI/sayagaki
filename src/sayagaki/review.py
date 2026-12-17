@@ -179,15 +179,17 @@ def _http_status(error: str) -> int | None:
 
 
 def _credit_shortage(error: str) -> bool:
+    """True for HTTP 402/403 wallet text, not usage-accounting or 429 quota."""
     status = _http_status(error)
     if status not in {402, 403}:
         return False
     text = (error or "").lower()
-    tokens = ("budget", "credit", "payment required", "out of credits")
+    tokens = ("budget", "credits", "payment required")
     return any(token in text for token in tokens)
 
 
 def _credit_gap(call_a: ModelCall, call_b: ModelCall) -> bool:
+    """True when every failed scout is a wallet miss. Does not cover the adjudicator."""
     failed = [call for call in (call_a, call_b) if not call.ok]
     return bool(failed) and all(_credit_shortage(call.error) for call in failed)
 
@@ -522,6 +524,7 @@ def run_review(
                     if item.fingerprint not in seen and item.severity not in BLOCKING:
                         item.blocking = False
                         findings.append(item)
+            # Scout wallet misses skip incomplete-coverage; adjudicator failure still blocks.
             if incomplete and not credit_gap:
                 findings.append(_incomplete_coverage(call_a, call_b))
             covered = (not incomplete) and adjudication_ok
@@ -534,6 +537,7 @@ def run_review(
     blocking = [item for item in findings if item.blocking]
     verdict = "request_changes" if blocking else "comment"
     failed = [call for call in calls if not call.ok]
+    # All failed calls (scouts and adjudicator) must be wallet; mixed 500s still block.
     wallet_miss = bool(failed) and all(_credit_shortage(call.error) for call in failed)
     if not blocking and wallet_miss:
         verdict = "skipped"
