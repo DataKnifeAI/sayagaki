@@ -957,10 +957,21 @@ def test_github_command_review_posts_a_recovery_round(
     monkeypatch.setenv("GITHUB_REPOSITORY", "DataKnifeAI/sayagaki")
     monkeypatch.setenv("GH_TOKEN", "token")
     monkeypatch.setattr("sayagaki.github_ci.github_publish", lambda: 0)
-    monkeypatch.setattr(
-        "sayagaki.github_ci._git",
-        lambda *args: "deadbeef" if args[:2] == ("rev-parse", "HEAD") else "diff --git",
-    )
+    git_calls: list[tuple[str, ...]] = []
+    head = {"sha": "mainsha"}
+
+    def fake_git(*args: str) -> str:
+        git_calls.append(args)
+        if args[:2] == ("rev-parse", "HEAD"):
+            return head["sha"]
+        if args[:2] == ("checkout", "--detach"):
+            head["sha"] = "deadbeef"
+            return ""
+        if args[0] == "fetch":
+            return ""
+        return "diff --git"
+
+    monkeypatch.setattr("sayagaki.github_ci._git", fake_git)
     calls: list[tuple[str, str, dict | None]] = []
 
     class FakeResponse:
@@ -1007,5 +1018,7 @@ def test_github_command_review_posts_a_recovery_round(
 
     monkeypatch.setattr("sayagaki.github_ci.urllib.request.urlopen", fake_urlopen)
     assert github_command() == 0
+    assert ("fetch", "origin", "pull/19/head") in git_calls
+    assert ("checkout", "--detach", "FETCH_HEAD") in git_calls
     assert not any(item[1].endswith("/v1/command") for item in calls)
     assert any(item[1].endswith("/v1/review") for item in calls)

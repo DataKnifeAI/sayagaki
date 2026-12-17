@@ -370,6 +370,12 @@ def github_command() -> int:
         os.environ["RECOVERY"] = "true"
         if command.reason:
             os.environ["REVIEW_REASON"] = command.reason
+        try:
+            _git("fetch", "origin", f"pull/{command.pull_request}/head")
+            _git("checkout", "--detach", "FETCH_HEAD")
+        except subprocess.CalledProcessError as exc:
+            print((exc.stderr or str(exc)).strip())
+            return 1
         result = github_review()
         if result != 0:
             return result
