@@ -667,6 +667,243 @@ def test_github_publish_keeps_approve_when_thread_resolve_is_forbidden(
     assert resolved[0]["variables"]["id"] == "THREAD_OLD"
 
 
+def test_github_publish_falls_back_to_comment_when_approve_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "review.json"
+    path.write_text(
+        """{
+          "verdict": "comment",
+          "summary": "4 note(s). Nothing here blocks the change.",
+          "head_sha": "deadbeef",
+          "findings": []
+        }""",
+        encoding="utf-8",
+    )
+    events: list[str] = []
+
+    class FakeResponse:
+        def __init__(self, payload: object) -> None:
+            self._payload = json.dumps(payload).encode("utf-8")
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def fake_urlopen(request, timeout=60):
+        url = request.full_url
+        payload = json.loads(request.data.decode("utf-8")) if request.data else None
+        if url.endswith("/files?per_page=100&page=1"):
+            return FakeResponse([])
+        if url.endswith("/graphql"):
+            return FakeResponse(
+                {
+                    "data": {
+                        "repository": {
+                            "pullRequest": {
+                                "reviewThreads": {
+                                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                    "nodes": [],
+                                }
+                            }
+                        }
+                    }
+                }
+            )
+        if url.endswith("/reviews"):
+            event = str((payload or {}).get("event") or "")
+            events.append(event)
+            if event == "APPROVE":
+                raise urllib.error.HTTPError(
+                    url,
+                    403,
+                    "Forbidden",
+                    hdrs={},
+                    fp=io.BytesIO(b'{"message":"Can not approve this pull request"}'),
+                )
+            assert "does not approve the pull request" in str((payload or {}).get("body") or "")
+            return FakeResponse({"id": 1, "state": "COMMENTED"})
+        raise AssertionError(url)
+
+    monkeypatch.setenv("REVIEW_JSON", str(path))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "DataKnifeAI/sayagaki")
+    monkeypatch.setenv("GH_TOKEN", "token")
+    monkeypatch.setenv("PR_NUMBER", "30")
+    monkeypatch.setenv("PR_HEAD_SHA", "deadbeef")
+    monkeypatch.setattr("sayagaki.github_ci.urllib.request.urlopen", fake_urlopen)
+    assert github_publish() == 0
+    assert events == ["APPROVE", "COMMENT"]
+    logged = capsys.readouterr().out
+    assert "GitHub HTTP 403" in logged
+
+
+def test_github_publish_does_not_comment_fallback_on_approve_network_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "review.json"
+    path.write_text(
+        """{
+          "verdict": "comment",
+          "summary": "No blocking findings.",
+          "head_sha": "deadbeef",
+          "findings": []
+        }""",
+        encoding="utf-8",
+    )
+    events: list[str] = []
+
+    class FakeResponse:
+        def __init__(self, payload: object) -> None:
+            self._payload = json.dumps(payload).encode("utf-8")
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def fake_urlopen(request, timeout=60):
+        url = request.full_url
+        payload = json.loads(request.data.decode("utf-8")) if request.data else None
+        if url.endswith("/files?per_page=100&page=1"):
+            return FakeResponse([])
+        if url.endswith("/graphql"):
+            return FakeResponse(
+                {
+                    "data": {
+                        "repository": {
+                            "pullRequest": {
+                                "reviewThreads": {
+                                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                    "nodes": [],
+                                }
+                            }
+                        }
+                    }
+                }
+            )
+        if url.endswith("/reviews"):
+            event = str((payload or {}).get("event") or "")
+            events.append(event)
+            if event == "APPROVE":
+                raise urllib.error.URLError("timed out")
+            raise AssertionError(event)
+        raise AssertionError(url)
+
+    monkeypatch.setenv("REVIEW_JSON", str(path))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "DataKnifeAI/sayagaki")
+    monkeypatch.setenv("GH_TOKEN", "token")
+    monkeypatch.setenv("PR_NUMBER", "30")
+    monkeypatch.setenv("PR_HEAD_SHA", "deadbeef")
+    monkeypatch.setattr("sayagaki.github_ci.urllib.request.urlopen", fake_urlopen)
+    assert github_publish() == 1
+    assert events == ["APPROVE"]
+    assert "COMMENT" not in events
+
+
+def test_github_publish_does_not_downgrade_rejected_request_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "review.json"
+    path.write_text(
+        """{
+          "verdict": "request_changes",
+          "summary": "1 blocking finding(s) need a fix before merge.",
+          "head_sha": "deadbeef",
+          "findings": [
+            {
+              "path": "deploy/nprd-apps/ci-rbac.yaml",
+              "line": 75,
+              "severity": "major",
+              "title": "Broken total",
+              "fingerprint": "fp-new",
+              "blocking": true
+            }
+          ]
+        }""",
+        encoding="utf-8",
+    )
+    events: list[str] = []
+
+    class FakeResponse:
+        def __init__(self, payload: object) -> None:
+            self._payload = json.dumps(payload).encode("utf-8")
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def fake_urlopen(request, timeout=60):
+        url = request.full_url
+        payload = json.loads(request.data.decode("utf-8")) if request.data else None
+        if url.endswith("/files?per_page=100&page=1"):
+            return FakeResponse(
+                [
+                    {
+                        "filename": "deploy/nprd-apps/ci-rbac.yaml",
+                        "patch": "@@ -1,2 +1,2 @@\\n keep\\n+added\\n",
+                    }
+                ]
+            )
+        if url.endswith("/graphql"):
+            return FakeResponse(
+                {
+                    "data": {
+                        "repository": {
+                            "pullRequest": {
+                                "reviewThreads": {
+                                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                    "nodes": [],
+                                }
+                            }
+                        }
+                    }
+                }
+            )
+        if url.endswith("/reviews"):
+            event = str((payload or {}).get("event") or "")
+            events.append(event)
+            if event == "REQUEST_CHANGES":
+                raise urllib.error.HTTPError(
+                    url,
+                    422,
+                    "Unprocessable Entity",
+                    hdrs={},
+                    fp=io.BytesIO(
+                        b'{"message":"Unprocessable Entity",'
+                        b'"errors":[{"resource":"PullRequestReview"}]}'
+                    ),
+                )
+            raise AssertionError(event)
+        if url.endswith("/comments"):
+            raise AssertionError("must not fall back to an issue comment")
+        raise AssertionError(url)
+
+    monkeypatch.setenv("REVIEW_JSON", str(path))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "DataKnifeAI/bolster")
+    monkeypatch.setenv("GH_TOKEN", "token")
+    monkeypatch.setenv("PR_NUMBER", "19")
+    monkeypatch.setenv("PR_HEAD_SHA", "deadbeef")
+    monkeypatch.setattr("sayagaki.github_ci.urllib.request.urlopen", fake_urlopen)
+    assert github_publish() == 1
+    assert events
+    assert all(event == "REQUEST_CHANGES" for event in events)
+    assert "COMMENT" not in events
+
+
 def test_github_publish_skips_error_verdict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
