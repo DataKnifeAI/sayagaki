@@ -685,4 +685,4 @@ def _parse_stamp(stamp: str) -> datetime | None:
         return None
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=UTC)
-    return parsed
+    return parsed.astimezone(UTC)

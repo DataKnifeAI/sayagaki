@@ -674,6 +674,37 @@ def test_metrics_series_buckets_reviews_by_updated(tmp_path: Path) -> None:
     assert sum(row["reviews"] for row in days) == 2
 
 
+def test_metrics_series_counts_offset_updated_in_utc_buckets(tmp_path: Path) -> None:
+    stamp = datetime(2026, 12, 16, 15, 30, tzinfo=UTC)
+    save_state(
+        tmp_path / "DataKnifeAI-sayagaki" / "state.json",
+        {
+            "reviews": {
+                "offset|origin/main": {
+                    "rounds": 1,
+                    "last_head": "aaa",
+                    "verdict": "comment",
+                    "coverage_complete": True,
+                    "updated": "2026-12-16T06:10:00-08:00",
+                    "findings": [],
+                    "calls": [],
+                }
+            }
+        },
+    )
+    payload = metrics(tmp_path, _settings(tmp_path), now=stamp)
+    hour_14 = next(
+        row
+        for row in payload["series"]["hour"]
+        if row["start"].startswith("2026-12-16T14:00:00")
+    )
+    assert hour_14["reviews"] == 1
+    day_today = next(
+        row for row in payload["series"]["day"] if row["start"].startswith("2026-12-16")
+    )
+    assert day_today["reviews"] == 1
+
+
 def test_metrics_by_model_and_verdict_rates(tmp_path: Path) -> None:
     save_state(
         tmp_path / "DataKnifeAI-sayagaki" / "state.json",
@@ -780,13 +811,24 @@ def test_admin_html_has_efficiency_charts_and_time_scale(tmp_path: Path) -> None
         assert 'id="chart-verdict"' in body
         assert 'id="chart-model"' in body
         assert 'id="model-rows"' in body
-        assert 'id="metrics-focus"' in body
+        assert 'id="metrics-hover"' in body
+        assert 'id="metrics-hover-rows"' in body
+        assert "position: fixed" in body
         assert "metricsPayload.series" in body
         assert "payload.by_model" in body
         assert "comment_rate" in body
         assert "request_changes_rate" in body
         assert "feedback_rate" in body
-        assert "<title>" in body
+        assert "addEventListener(\"mouseenter\"" in body
+        assert "addEventListener(\"mousemove\"" in body
+        assert "addEventListener(\"mouseleave\"" in body
+        assert "clientX" in body
+        assert "bindChartHover" in body
+        assert "bindChartClicks" not in body
+        assert "metrics-focus" not in body
+        assert "metrics-hover-head" not in body
+        assert "function chartMax" in body
+        assert "Math.max(1, ...rows.map" not in body
     finally:
         conn.close()
         server.shutdown()

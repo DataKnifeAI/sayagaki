@@ -358,7 +358,39 @@
       align-items: end; margin: 0 0 .85rem;
     }
     .metrics-toolbar label { flex: 0 1 14rem; margin: 0; }
-    #metrics-focus { min-height: 1.3rem; font-variant-numeric: tabular-nums; }
+    #metrics-hover {
+      position: fixed;
+      z-index: 40;
+      display: none;
+      min-width: 13.5rem;
+      max-width: 18rem;
+      pointer-events: none;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: .35rem;
+      box-shadow: 0 10px 28px rgba(20,28,32,.22);
+      overflow: hidden;
+    }
+    #metrics-hover.open { display: block; }
+    #metrics-hover table { width: 100%; border-collapse: collapse; margin: 0; }
+    #metrics-hover th, #metrics-hover td {
+      text-align: left;
+      padding: .28rem .55rem;
+      border-bottom: 1px solid var(--line);
+      font-size: .82rem;
+    }
+    #metrics-hover th {
+      width: 42%;
+      background: var(--moss-soft);
+      font-size: .68rem;
+      text-transform: uppercase;
+      letter-spacing: .04em;
+      font-family: var(--font-display);
+      font-weight: 700;
+      color: var(--moss);
+    }
+    #metrics-hover td { font-variant-numeric: tabular-nums; text-align: right; }
+    #metrics-hover tr:last-child th, #metrics-hover tr:last-child td { border-bottom: 0; }
     .empty { color: var(--muted); font-size: .92rem; margin: .4rem 0 0; }
     td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     @media (max-width: 52rem) {
@@ -468,7 +500,6 @@
             <option value="year">Year (5y)</option>
           </select>
         </label>
-        <p class="hint" id="metrics-focus">Hover or click a bar for exact values.</p>
       </div>
       <div class="charts" id="metrics-charts">
         <div class="chart">
@@ -584,6 +615,11 @@
       </div>
     </section>
   </main>
+  <div id="metrics-hover" role="tooltip">
+    <table>
+      <tbody id="metrics-hover-rows"></tbody>
+    </table>
+  </div>
   <dialog id="review-detail">
     <form method="dialog"><button class="btn-ghost" value="close">Close</button></form>
     <h2 id="review-detail-title">Review</h2>
@@ -686,6 +722,15 @@
       if (Math.abs(tick) >= 1) return tick.toFixed(2);
       return tick.toFixed(4);
     }
+    function chartMax(values) {
+      const raw = Math.max(0, ...values.map((v) => Number(v) || 0));
+      if (!(raw > 0)) return 1;
+      const exp = Math.floor(Math.log10(raw));
+      const mag = Math.pow(10, exp);
+      const n = raw / mag;
+      const nice = n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10;
+      return nice * mag;
+    }
     function chartAxis(max, left, right, top, innerH, w) {
       const ticks = [0, max / 2, max];
       return ticks.map((tick) => {
@@ -704,7 +749,7 @@
       const timeScale = !!opts.timeScale;
       const range = opts.range || "";
       if (!rows || !rows.length) return '<p class="empty">No data yet.</p>';
-      const max = Math.max(1, ...rows.map((row) => Number(row[valueKey]) || 0));
+      const max = chartMax(rows.map((row) => row[valueKey]));
       const w = 640, h = 260, left = 64, right = 16, top = 28, bottom = 72, gap = 3;
       const innerW = w - left - right;
       const innerH = h - top - bottom;
@@ -731,10 +776,8 @@
           ? '<text class="chart-axis" x="' + cx + '" y="' + (top + innerH + 14) +
             '" text-anchor="end" transform="rotate(-40 ' + cx + ' ' + (top + innerH + 14) + ')">' + esc(label) + '</text>'
           : "";
-        const tip = (opts.title ? opts.title(row, v) : (label + ": " + formatTick(v)));
-        return '<rect data-i="' + i + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + bw.toFixed(1) +
-          '" height="' + Math.max(bh, 1).toFixed(1) + '" fill="' + color + '" rx="2"><title>' +
-          esc(tip) + '</title></rect>' + tick;
+        return '<rect data-i="' + i + '" tabindex="0" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + bw.toFixed(1) +
+          '" height="' + Math.max(bh, 1).toFixed(1) + '" fill="' + color + '" rx="2"></rect>' + tick;
       }).join("");
       const xCaption = opts.xLabel || (timeScale || range ? (range ? axisTitle(range) : "Hour (UTC)") : "");
       const xTitle = xCaption
@@ -751,7 +794,7 @@
       opts = opts || {};
       if (!rows || !rows.length) return '<p class="empty">No data yet.</p>';
       const range = opts.range || "day";
-      const max = Math.max(1, ...rows.map((row) => parts.reduce((sum, part) => sum + (Number(row[part.key]) || 0), 0)));
+      const max = chartMax(rows.map((row) => parts.reduce((sum, part) => sum + (Number(row[part.key]) || 0), 0)));
       const w = 640, h = 260, left = 64, right = 16, top = 28, bottom = 72, gap = 3;
       const innerW = w - left - right;
       const innerH = h - top - bottom;
@@ -767,10 +810,9 @@
           const v = Number(row[part.key]) || 0;
           const bh = (v / max) * innerH;
           y -= bh;
-          const tip = seriesLabel(range, row.start) + ": " + part.legend + " " + v;
-          return '<rect data-i="' + i + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) +
+          return '<rect data-i="' + i + '" tabindex="0" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) +
             '" width="' + bw.toFixed(1) + '" height="' + Math.max(bh, v ? 1 : 0).toFixed(1) +
-            '" fill="' + part.color + '"><title>' + esc(tip) + '</title></rect>';
+            '" fill="' + part.color + '"></rect>';
         }).join("");
         const label = seriesLabel(range, row.start);
         const show = (i % skip === 0) || i === rows.length - 1;
@@ -789,15 +831,67 @@
       return legendHtml + '<svg viewBox="0 0 ' + w + ' ' + h + '" role="img">' +
         yTitle + '<g class="chart-plot">' + axis + bars + '</g>' + xTitle + '</svg>';
     }
-    function bindChartClicks(id, rows, describe) {
-      const root = document.getElementById(id);
-      if (!root) return;
-      root.querySelectorAll("rect[data-i]").forEach((el) => {
-        el.addEventListener("click", () => {
-          const row = rows[Number(el.getAttribute("data-i"))];
-          if (row) document.getElementById("metrics-focus").textContent = describe(row);
-        });
+    function paintHoverTable(columns, row) {
+      const body = document.getElementById("metrics-hover-rows");
+      if (!body) return;
+      body.innerHTML = "";
+      columns.forEach((col) => {
+        const tr = document.createElement("tr");
+        const th = document.createElement("th");
+        th.textContent = col.label;
+        const td = document.createElement("td");
+        td.textContent = row ? String(col.value(row)) : "—";
+        tr.appendChild(th);
+        tr.appendChild(td);
+        body.appendChild(tr);
       });
+    }
+    function placeHoverTip(clientX, clientY) {
+      const tip = document.getElementById("metrics-hover");
+      if (!tip) return;
+      const pad = 12;
+      const w = tip.offsetWidth;
+      const h = tip.offsetHeight;
+      let left = clientX + pad;
+      let top = clientY + pad;
+      if (left + w > window.innerWidth - 8) left = clientX - w - pad;
+      if (top + h > window.innerHeight - 8) top = clientY - h - pad;
+      tip.style.left = Math.max(8, left) + "px";
+      tip.style.top = Math.max(8, top) + "px";
+    }
+    function bindChartHover(id, rows, columns) {
+      const root = document.getElementById(id);
+      const tip = document.getElementById("metrics-hover");
+      if (!root || !tip) return;
+      const show = (el, ev) => {
+        const row = rows[Number(el.getAttribute("data-i"))];
+        if (!row) return;
+        paintHoverTable(columns, row);
+        tip.classList.add("open");
+        placeHoverTip(ev.clientX, ev.clientY);
+      };
+      root.querySelectorAll("rect[data-i]").forEach((el) => {
+        el.addEventListener("mouseenter", (ev) => show(el, ev));
+        el.addEventListener("mousemove", (ev) => placeHoverTip(ev.clientX, ev.clientY));
+        el.addEventListener("mouseleave", () => tip.classList.remove("open"));
+        el.addEventListener("focus", (ev) => {
+          const box = el.getBoundingClientRect();
+          show(el, { clientX: box.right, clientY: box.top });
+        });
+        el.addEventListener("blur", () => tip.classList.remove("open"));
+      });
+    }
+    function timeHoverCols(range) {
+      return [
+        { label: "Period", value: (row) => seriesLabel(range, row.start) },
+        { label: "Reviews", value: (row) => row.reviews || 0, num: true },
+        { label: "Receipt", value: (row) => money(row.cost_usd), num: true },
+        { label: "Tokens", value: (row) => row.tokens || 0, num: true },
+        { label: "Avg ms", value: (row) => Math.round(row.avg_latency_ms || 0), num: true },
+        { label: "Approve", value: (row) => row.comment || 0, num: true },
+        { label: "Feedback", value: (row) => row.request_changes || 0, num: true },
+        { label: "Blocking", value: (row) => row.blocking || 0, num: true },
+      ];
     }
 
     function paintStatus(status) {
@@ -937,10 +1031,7 @@
       const rangeEl = document.getElementById("metrics-range");
       const range = rangeEl ? rangeEl.value : "day";
       const rows = ((metricsPayload.series || {})[range]) || [];
-      const describe = (row) => seriesLabel(range, row.start) + " · " +
-        (row.reviews || 0) + " reviews · " + money(row.cost_usd) + " · " +
-        (row.tokens || 0) + " tokens · " + Math.round(row.avg_latency_ms || 0) + " ms · " +
-        (row.comment || 0) + " approve · " + (row.request_changes || 0) + " feedback";
+      const cols = timeHoverCols(range);
       const timeOpts = (legend, yLabel) => ({ legend, yLabel, range });
       document.getElementById("chart-time-reviews").innerHTML = barChart(rows, "reviews", "#2a3238", timeOpts("Reviews", "Count"));
       document.getElementById("chart-time-cost").innerHTML = barChart(rows, "cost_usd", "#3d6b4f", timeOpts("Receipt USD", "USD"));
@@ -951,7 +1042,7 @@
         { key: "request_changes", color: "#b54a28", legend: "Feedback (request changes)" },
       ], { range });
       ["chart-time-reviews", "chart-time-cost", "chart-time-tokens", "chart-time-latency", "chart-verdict"].forEach((id) => {
-        bindChartClicks(id, rows, describe);
+        bindChartHover(id, rows, cols);
       });
     }
     function paintMetrics(payload) {
@@ -978,23 +1069,36 @@
         yLabel: "Count",
         timeScale: true,
       });
+      bindChartHover("chart-hourly", payload.hourly || [], [
+        { label: "Hour (UTC)", value: (row) => hourLabel(row.hour) },
+        { label: "Admissions", value: (row) => row.count || 0, num: true },
+      ]);
       document.getElementById("chart-repo").innerHTML = barChart(payload.by_repo || [], "cost_usd", "#3d6b4f", {
         legend: "Receipt cost",
         yLabel: "USD",
       });
+      bindChartHover("chart-repo", payload.by_repo || [], [
+        { label: "Repository", value: (row) => row.repository || "" },
+        { label: "Reviews", value: (row) => row.reviews || 0, num: true },
+        { label: "Receipt", value: (row) => money(row.cost_usd), num: true },
+        { label: "Calls", value: (row) => row.calls || 0, num: true },
+      ]);
       const models = payload.by_model || [];
       document.getElementById("chart-model").innerHTML = barChart(models, "cost_usd", "#2a3238", {
         legend: "Receipt cost",
         yLabel: "USD",
         label: (row) => repoLabel(row) + (row.role ? " · " + row.role : ""),
-        title: (row, v) => (row.model || "") + " " + (row.role || "") + ": " + money(v) +
-          " · " + pct(row.feedback_rate) + " feedback · " + Math.round(row.avg_latency_ms || 0) + " ms",
       });
-      bindChartClicks("chart-model", models, (row) =>
-        (row.model || "") + " · " + (row.role || "") + " · " + money(row.cost_usd) +
-        " · ok " + pct(row.ok_rate) + " · feedback " + pct(row.feedback_rate) +
-        " · " + Math.round(row.avg_latency_ms || 0) + " ms"
-      );
+      bindChartHover("chart-model", models, [
+        { label: "Model", value: (row) => row.model || "" },
+        { label: "Role", value: (row) => row.role || "" },
+        { label: "Calls", value: (row) => row.calls || 0, num: true },
+        { label: "Ok", value: (row) => pct(row.ok_rate), num: true },
+        { label: "Avg ms", value: (row) => Math.round(row.avg_latency_ms || 0), num: true },
+        { label: "Receipt", value: (row) => money(row.cost_usd), num: true },
+        { label: "Tokens", value: (row) => row.tokens || 0, num: true },
+        { label: "Feedback", value: (row) => pct(row.feedback_rate), num: true },
+      ]);
       const body = document.getElementById("model-rows");
       body.innerHTML = "";
       models.forEach((row) => {
