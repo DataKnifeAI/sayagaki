@@ -91,7 +91,7 @@ kubectl apply -k config/default
 
 The first install publishes `library/sayagaki` and `library/sayagaki-operator` before the cluster pull. Later updates are the GitLab pipeline. Provide `sayagaki-openrouter` and `sayagaki-api-token` for this project. The operator does not take those values from another checkout.
 
-Exit codes: `0` clean or notes only, `2` blocking findings, `3` round limit or bad config, `4` model failure. Incomplete scout coverage is a blocking finding, not a clean comment.
+Exit codes: `0` clean or notes only, `2` blocking findings, `3` round limit or bad config, `4` model failure. Incomplete scout coverage is a blocking finding, not a clean comment. A provider credit or budget error is a skip, not a blocking finding.
 
 ## Configure
 

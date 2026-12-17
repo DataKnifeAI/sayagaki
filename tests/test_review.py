@@ -625,6 +625,208 @@ def test_dual_scout_failure_requests_changes(tmp_path: Path) -> None:
     assert any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
 
 
+def test_credit_shortage_skips_without_blocking(tmp_path: Path) -> None:
+    error = (
+        "HTTP 403: Workspace monthly budget of $10.00 exceeded. "
+        "Contact your org admin."
+    )
+
+    class OutOfCredits:
+        def complete(self, *, role: str, model: str, system: str, user: str):
+            return {}, ModelCall(role=role, model=model, ok=False, latency_ms=1, error=error)
+
+    appraisal = run_review(
+        _settings(tmp_path),
+        _diff(tmp_path),
+        OutOfCredits(),
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert appraisal.verdict == "skipped"
+    assert not any(item.blocking for item in appraisal.findings)
+    assert not any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
+    assert "credits" in appraisal.summary.lower()
+    assert review_event(appraisal.to_dict()) is None
+
+
+_BUDGET_ERROR = (
+    "HTTP 403: Workspace monthly budget of $10.00 exceeded. "
+    "Contact your org admin."
+)
+
+
+def test_rate_limit_quota_is_not_a_credit_skip(tmp_path: Path) -> None:
+    error = "HTTP 429: Rate limit exceeded: free-models-per-day quota"
+
+    class RateLimited:
+        def complete(self, *, role: str, model: str, system: str, user: str):
+            return {}, ModelCall(role=role, model=model, ok=False, latency_ms=1, error=error)
+
+    appraisal = run_review(
+        _settings(tmp_path),
+        _diff(tmp_path),
+        RateLimited(),
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert appraisal.verdict == "request_changes"
+    assert any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
+
+
+def test_credit_word_without_wallet_status_is_not_a_skip(tmp_path: Path) -> None:
+    error = "HTTP 500: failed to credit usage to the workspace"
+
+    class ServerError:
+        def complete(self, *, role: str, model: str, system: str, user: str):
+            return {}, ModelCall(role=role, model=model, ok=False, latency_ms=1, error=error)
+
+    appraisal = run_review(
+        _settings(tmp_path),
+        _diff(tmp_path),
+        ServerError(),
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert appraisal.verdict == "request_changes"
+    assert any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
+
+
+def test_forbidden_credit_usage_is_not_a_skip(tmp_path: Path) -> None:
+    error = "HTTP 403: failed to credit usage to the workspace"
+
+    class AccountingError:
+        def complete(self, *, role: str, model: str, system: str, user: str):
+            return {}, ModelCall(role=role, model=model, ok=False, latency_ms=1, error=error)
+
+    appraisal = run_review(
+        _settings(tmp_path),
+        _diff(tmp_path),
+        AccountingError(),
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert appraisal.verdict == "request_changes"
+    assert any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
+
+
+def test_credit_gap_skips_partial_coverage(tmp_path: Path) -> None:
+    note = {
+        "path": "cart.py",
+        "line": 12,
+        "severity": "minor",
+        "category": "style",
+        "title": "Total is a magic number",
+        "detail": "checkout uses a literal",
+        "evidence": "return 0",
+    }
+    fingerprint = stamp(
+        [
+            Finding(
+                path=note["path"],
+                line=note["line"],
+                severity=note["severity"],
+                category=note["category"],
+                title=note["title"],
+                detail=note["detail"],
+            )
+        ]
+    )[0].fingerprint
+
+    class OneScoutBudget:
+        def complete(self, *, role: str, model: str, system: str, user: str):
+            if role == "scout_b":
+                return {}, ModelCall(
+                    role=role, model=model, ok=False, latency_ms=1, error=_BUDGET_ERROR
+                )
+            if role == "adjudicator":
+                return {
+                    "findings": [
+                        {
+                            "fingerprint": fingerprint,
+                            "keep": True,
+                            "severity": "minor",
+                            "detail": note["detail"],
+                        }
+                    ]
+                }, ModelCall(role=role, model=model, ok=True, latency_ms=1)
+            return {"findings": [note]}, ModelCall(role=role, model=model, ok=True, latency_ms=1)
+
+    appraisal = run_review(
+        _settings(tmp_path),
+        _diff(tmp_path),
+        OneScoutBudget(),
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert appraisal.verdict == "skipped"
+    assert not any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
+    assert "credits" in appraisal.summary.lower()
+    assert review_event(appraisal.to_dict()) is None
+
+
+def test_credit_gap_plus_adjudicator_down_still_requests_changes(tmp_path: Path) -> None:
+    note = {
+        "path": "cart.py",
+        "line": 12,
+        "severity": "minor",
+        "category": "style",
+        "title": "Total is a magic number",
+        "detail": "checkout uses a literal",
+        "evidence": "return 0",
+    }
+
+    class ScoutBudgetJudgeDown:
+        def complete(self, *, role: str, model: str, system: str, user: str):
+            if role == "scout_b":
+                return {}, ModelCall(
+                    role=role, model=model, ok=False, latency_ms=1, error=_BUDGET_ERROR
+                )
+            if role == "adjudicator":
+                return {}, ModelCall(
+                    role=role,
+                    model=model,
+                    ok=False,
+                    latency_ms=1,
+                    error="HTTP 500: adjudicator unavailable",
+                )
+            return {"findings": [note]}, ModelCall(role=role, model=model, ok=True, latency_ms=1)
+
+    appraisal = run_review(
+        _settings(tmp_path),
+        _diff(tmp_path),
+        ScoutBudgetJudgeDown(),
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert appraisal.verdict == "request_changes"
+    assert any(item.title == "Incomplete adjudication" for item in appraisal.findings)
+    assert review_event(appraisal.to_dict()) == "REQUEST_CHANGES"
+
+
+def test_mixed_down_and_credit_still_requests_changes(tmp_path: Path) -> None:
+    class MixedFail:
+        def complete(self, *, role: str, model: str, system: str, user: str):
+            error = _BUDGET_ERROR if role == "scout_b" else "down"
+            return {}, ModelCall(role=role, model=model, ok=False, latency_ms=1, error=error)
+
+    appraisal = run_review(
+        _settings(tmp_path),
+        _diff(tmp_path),
+        MixedFail(),
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert appraisal.verdict == "request_changes"
+    assert any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
+
+
 def test_incomplete_adjudicator_schema_blocks_coverage(tmp_path: Path) -> None:
     bug = {
         "path": "cart.py",
