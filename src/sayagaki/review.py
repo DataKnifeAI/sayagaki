@@ -168,15 +168,28 @@ CREDIT_SUMMARY = (
 )
 
 
+def _http_status(error: str) -> int | None:
+    text = (error or "").strip()
+    if not text.upper().startswith("HTTP "):
+        return None
+    token = text.split(":", 1)[0].split()
+    if len(token) < 2 or not token[1].isdigit():
+        return None
+    return int(token[1])
+
+
 def _credit_shortage(error: str) -> bool:
+    status = _http_status(error)
+    if status not in {402, 403}:
+        return False
     text = (error or "").lower()
-    return any(token in text for token in ("budget", "credit", "quota", "payment required"))
+    tokens = ("budget", "credit", "payment required", "out of credits")
+    return any(token in text for token in tokens)
 
 
 def _credit_gap(call_a: ModelCall, call_b: ModelCall) -> bool:
-    return (not call_a.ok and _credit_shortage(call_a.error)) or (
-        not call_b.ok and _credit_shortage(call_b.error)
-    )
+    failed = [call for call in (call_a, call_b) if not call.ok]
+    return bool(failed) and all(_credit_shortage(call.error) for call in failed)
 
 
 def _incomplete_coverage(call_a: ModelCall, call_b: ModelCall) -> Finding:
@@ -520,7 +533,10 @@ def run_review(
     findings = _drop_closed(findings, closed, diff.paths)
     blocking = [item for item in findings if item.blocking]
     verdict = "request_changes" if blocking else "comment"
-    if not blocking and any(_credit_shortage(call.error) and not call.ok for call in calls):
+    failed = [call for call in calls if not call.ok]
+    wallet_miss = bool(failed) and all(_credit_shortage(call.error) for call in failed)
+    model_findings = [item for item in findings if item.source != "gate"]
+    if not blocking and not model_findings and wallet_miss:
         verdict = "skipped"
         summary = CREDIT_SUMMARY
     elif not findings:
