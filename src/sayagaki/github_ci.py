@@ -252,14 +252,20 @@ def github_publish() -> int:
         url = f"https://api.github.com/repos/{repo}/pulls/{number}/reviews"
     else:
         url = f"https://api.github.com/repos/{repo}/issues/{number}/comments"
-    submitted = _post_github(url, headers, payload)
+    submitted, cause = _post_github(url, headers, payload)
     if not submitted and kind == "review" and payload.get("comments"):
         # A rejected inline comment must not drop the review event.
         fallback = dict(payload)
         fallback.pop("comments", None)
-        submitted = _post_github(url, headers, fallback)
-    if not submitted and kind == "review" and payload.get("event") == "APPROVE":
+        submitted, cause = _post_github(url, headers, fallback)
+    if (
+        not submitted
+        and cause == "http"
+        and kind == "review"
+        and payload.get("event") == "APPROVE"
+    ):
         # Org policy can reject APPROVE. A COMMENT stamp is not an approval.
+        # Network/timeout failures stay infra (exit 1).
         comment_payload = {key: value for key, value in payload.items() if key != "comments"}
         comment_payload["event"] = "COMMENT"
         body = str(comment_payload.get("body") or "").strip()
@@ -268,7 +274,7 @@ def github_publish() -> int:
             "it does not approve the pull request."
         )
         comment_payload["body"] = f"{notice}\n\n{body}".strip()
-        submitted = _post_github(url, headers, comment_payload)
+        submitted, _cause = _post_github(url, headers, comment_payload)
     if not submitted:
         return 1
     if kind == "review":
@@ -464,7 +470,7 @@ def _pr_head_sha() -> str:
     )
 
 
-def _post_github(url: str, headers: dict[str, str], payload: dict[str, Any]) -> bool:
+def _post_github(url: str, headers: dict[str, str], payload: dict[str, Any]) -> tuple[bool, str]:
     request = urllib.request.Request(
         url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
     )
@@ -474,11 +480,11 @@ def _post_github(url: str, headers: dict[str, str], payload: dict[str, Any]) -> 
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace").strip() or "(empty body)"
         print(f"GitHub HTTP {exc.code}: {body}")
-        return False
+        return False, "http"
     except (urllib.error.URLError, TimeoutError) as exc:
         print(str(exc))
-        return False
-    return True
+        return False, "infra"
+    return True, "ok"
 
 
 def _github_headers(token: str) -> dict[str, str]:
@@ -764,7 +770,7 @@ def _post_unplaced_blocking_comments(
             "path": target,
             "subject_type": "file",
         }
-        if not _post_github(url, headers, posted):
+        if not _post_github(url, headers, posted)[0]:
             raise ValueError(f"could not open a review thread for {key}")
 
 
