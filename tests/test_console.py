@@ -580,3 +580,214 @@ def test_metrics_hourly_fills_24h_time_scale(tmp_path: Path) -> None:
     assert [(parsed[i] - parsed[i - 1]).total_seconds() for i in range(1, 24)] == [3600] * 23
     assert parsed[-1].tzinfo is not None
     assert hours[-1]["count"] >= 1
+
+
+def test_metrics_series_buckets_reviews_by_updated(tmp_path: Path) -> None:
+    stamp = datetime(2026, 12, 16, 15, 30, tzinfo=UTC)
+    save_state(
+        tmp_path / "DataKnifeAI-sayagaki" / "state.json",
+        {
+            "reviews": {
+                "today|origin/main": {
+                    "rounds": 1,
+                    "last_head": "aaa",
+                    "verdict": "comment",
+                    "coverage_complete": True,
+                    "updated": "2026-12-16T14:10:00+00:00",
+                    "findings": [{"blocking": False}],
+                    "calls": [
+                        {
+                            "role": "scout_a",
+                            "model": "z-ai/glm-5.3-flash",
+                            "ok": True,
+                            "latency_ms": 1000,
+                            "cost_usd": 0.01,
+                            "prompt_tokens": 40,
+                            "completion_tokens": 10,
+                        }
+                    ],
+                },
+                "last-week|origin/main": {
+                    "rounds": 1,
+                    "last_head": "bbb",
+                    "verdict": "request_changes",
+                    "coverage_complete": True,
+                    "updated": "2026-12-09T10:00:00+00:00",
+                    "findings": [{"blocking": True}, {"blocking": True}],
+                    "calls": [
+                        {
+                            "role": "adjudicator",
+                            "model": "z-ai/glm-5.3",
+                            "ok": True,
+                            "latency_ms": 2000,
+                            "cost_usd": 0.04,
+                            "prompt_tokens": 80,
+                            "completion_tokens": 20,
+                        }
+                    ],
+                },
+                "unstamped|origin/main": {
+                    "rounds": 1,
+                    "last_head": "ccc",
+                    "verdict": "comment",
+                    "coverage_complete": False,
+                    "findings": [],
+                    "calls": [],
+                },
+            }
+        },
+    )
+    payload = metrics(tmp_path, _settings(tmp_path), now=stamp)
+    hours = payload["series"]["hour"]
+    days = payload["series"]["day"]
+    weeks = payload["series"]["week"]
+    months = payload["series"]["month"]
+    years = payload["series"]["year"]
+    assert len(hours) == 24
+    assert hours[-1]["start"].startswith("2026-12-16T15:00:00")
+    hour_14 = next(row for row in hours if row["start"].startswith("2026-12-16T14:00:00"))
+    assert hour_14["reviews"] == 1
+    assert hour_14["comment"] == 1
+    assert hour_14["cost_usd"] == 0.01
+    assert hour_14["tokens"] == 50
+    assert hour_14["avg_latency_ms"] == 1000
+    day_today = next(row for row in days if row["start"].startswith("2026-12-16"))
+    day_week = next(row for row in days if row["start"].startswith("2026-12-09"))
+    assert day_today["reviews"] == 1
+    assert day_week["reviews"] == 1
+    assert day_week["request_changes"] == 1
+    assert day_week["blocking"] == 2
+    assert len(days) == 30
+    assert len(weeks) == 12
+    assert weeks[-1]["start"].startswith("2026-12-14")
+    this_week = next(row for row in weeks if row["start"].startswith("2026-12-14"))
+    last_week = next(row for row in weeks if row["start"].startswith("2026-12-07"))
+    assert this_week["reviews"] == 1
+    assert last_week["reviews"] == 1
+    assert len(months) == 12
+    assert months[-1]["start"].startswith("2026-12-01")
+    assert months[-1]["reviews"] == 2
+    assert len(years) == 5
+    assert years[-1]["start"].startswith("2026-01-01")
+    assert years[-1]["reviews"] == 2
+    assert payload["totals"]["reviews"] == 3
+    assert sum(row["reviews"] for row in days) == 2
+
+
+def test_metrics_by_model_and_verdict_rates(tmp_path: Path) -> None:
+    save_state(
+        tmp_path / "DataKnifeAI-sayagaki" / "state.json",
+        {
+            "reviews": {
+                "ok|origin/main": {
+                    "rounds": 1,
+                    "verdict": "comment",
+                    "coverage_complete": True,
+                    "updated": "2026-12-16T01:00:00+00:00",
+                    "findings": [],
+                    "calls": [
+                        {
+                            "role": "scout_a",
+                            "model": "z-ai/glm-5.3-flash",
+                            "ok": True,
+                            "latency_ms": 800,
+                            "cost_usd": 0.002,
+                            "prompt_tokens": 10,
+                            "completion_tokens": 5,
+                        },
+                        {
+                            "role": "adjudicator",
+                            "model": "z-ai/glm-5.3",
+                            "ok": True,
+                            "latency_ms": 400,
+                            "cost_usd": 0.001,
+                            "prompt_tokens": 8,
+                            "completion_tokens": 2,
+                        },
+                    ],
+                },
+                "block|origin/main": {
+                    "rounds": 1,
+                    "verdict": "request_changes",
+                    "coverage_complete": True,
+                    "updated": "2026-12-16T02:00:00+00:00",
+                    "findings": [{"blocking": True}],
+                    "calls": [
+                        {
+                            "role": "scout_a",
+                            "model": "z-ai/glm-5.3-flash",
+                            "ok": False,
+                            "latency_ms": 50,
+                            "cost_usd": 0.0,
+                            "prompt_tokens": 0,
+                            "completion_tokens": 0,
+                        },
+                        {
+                            "role": "adjudicator",
+                            "model": "z-ai/glm-5.3",
+                            "ok": True,
+                            "latency_ms": 900,
+                            "cost_usd": 0.003,
+                            "prompt_tokens": 20,
+                            "completion_tokens": 10,
+                        },
+                    ],
+                },
+            }
+        },
+    )
+    payload = metrics(tmp_path, _settings(tmp_path), now=datetime(2026, 12, 16, 3, tzinfo=UTC))
+    assert payload["verdicts"] == {
+        "comment": 1,
+        "request_changes": 1,
+        "error": 0,
+        "incomplete": 0,
+    }
+    assert payload["efficiency"]["comment_rate"] == 0.5
+    assert payload["efficiency"]["request_changes_rate"] == 0.5
+    assert payload["efficiency"]["blocking_per_review"] == 0.5
+    assert payload["efficiency"]["avg_tokens_per_review"] == 27.5
+    assert payload["efficiency"]["cost_per_blocking"] == 0.006
+    models = {(row["model"], row["role"]): row for row in payload["by_model"]}
+    flash = models[("z-ai/glm-5.3-flash", "scout_a")]
+    judge = models[("z-ai/glm-5.3", "adjudicator")]
+    assert flash["calls"] == 2
+    assert flash["ok"] == 1
+    assert flash["ok_rate"] == 0.5
+    assert flash["reviews"] == 2
+    assert flash["comment"] == 1
+    assert flash["request_changes"] == 1
+    assert judge["avg_latency_ms"] == 650
+    assert judge["cost_usd"] == 0.004
+    assert judge["feedback_rate"] == 0.5
+
+
+def test_admin_html_has_efficiency_charts_and_time_scale(tmp_path: Path) -> None:
+    server, conn = _start(tmp_path)
+    try:
+        status, _, body = _read(conn, "GET", "/admin")
+        assert status == 200
+        assert 'id="metrics-range"' in body
+        assert 'value="hour"' in body
+        assert 'value="day"' in body
+        assert 'value="week"' in body
+        assert 'value="month"' in body
+        assert 'value="year"' in body
+        assert 'id="chart-time-reviews"' in body
+        assert 'id="chart-time-cost"' in body
+        assert 'id="chart-time-tokens"' in body
+        assert 'id="chart-time-latency"' in body
+        assert 'id="chart-verdict"' in body
+        assert 'id="chart-model"' in body
+        assert 'id="model-rows"' in body
+        assert 'id="metrics-focus"' in body
+        assert "metricsPayload.series" in body
+        assert "payload.by_model" in body
+        assert "comment_rate" in body
+        assert "request_changes_rate" in body
+        assert "feedback_rate" in body
+        assert "<title>" in body
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()

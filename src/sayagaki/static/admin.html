@@ -339,6 +339,10 @@
     .pill.active { background: rgba(181,74,40,.12); color: var(--ember); }
     .pill.blocked { background: var(--ember); color: #fff; }
     .charts { display: grid; gap: .75rem; margin: 0 0 1rem; }
+    @media (min-width: 56rem) {
+      .charts { grid-template-columns: 1fr 1fr; }
+      .chart.wide { grid-column: 1 / -1; }
+    }
     .chart {
       background: var(--paper);
       border: 1px solid var(--line);
@@ -348,6 +352,13 @@
     .chart h2 { margin: 0 0 .65rem; font-family: var(--font-display); font-size: 1.05rem; }
     .chart svg { display: block; width: 100%; height: 18rem; overflow: visible; }
     .chart-plot { isolation: isolate; }
+    .chart rect { cursor: pointer; }
+    .metrics-toolbar {
+      display: flex; flex-wrap: wrap; gap: .65rem;
+      align-items: end; margin: 0 0 .85rem;
+    }
+    .metrics-toolbar label { flex: 0 1 14rem; margin: 0; }
+    #metrics-focus { min-height: 1.3rem; font-variant-numeric: tabular-nums; }
     .empty { color: var(--muted); font-size: .92rem; margin: .4rem 0 0; }
     td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     @media (max-width: 52rem) {
@@ -432,7 +443,7 @@
       </div>
     </section>
     <section id="tab-metrics" class="panel" role="tabpanel">
-      <p class="lede">Receipt cost is stored call usage. Admission caps count reviews, not dollars.</p>
+      <p class="lede">Receipt cost is stored call usage. Admission caps count reviews, not dollars. Time series use review <code>updated</code>; unstamped rows stay in totals only.</p>
       <div class="stats">
         <div class="stat"><span>Reviews</span><b id="m-reviews">—</b></div>
         <div class="stat"><span>Receipt cost</span><b id="m-cost">—</b></div>
@@ -442,8 +453,44 @@
         <div class="stat"><span>Cost / review</span><b id="m-cpr">—</b></div>
         <div class="stat"><span>Hour used / cap</span><b id="m-spend">—</b></div>
         <div class="stat"><span>Tokens</span><b id="m-tokens">—</b></div>
+        <div class="stat"><span>Approval rate</span><b id="m-approve">—</b></div>
+        <div class="stat"><span>Feedback rate</span><b id="m-feedback">—</b></div>
+        <div class="stat"><span>Tokens / review</span><b id="m-tpr">—</b></div>
+        <div class="stat"><span>Receipt / blocking</span><b id="m-cpb">—</b></div>
+      </div>
+      <div class="metrics-toolbar">
+        <label>Time scale
+          <select id="metrics-range">
+            <option value="hour">Hour (24h)</option>
+            <option value="day" selected>Day (30d)</option>
+            <option value="week">Week (12w)</option>
+            <option value="month">Month (12mo)</option>
+            <option value="year">Year (5y)</option>
+          </select>
+        </label>
+        <p class="hint" id="metrics-focus">Hover or click a bar for exact values.</p>
       </div>
       <div class="charts" id="metrics-charts">
+        <div class="chart">
+          <h2>Reviews over time</h2>
+          <div id="chart-time-reviews"></div>
+        </div>
+        <div class="chart">
+          <h2>Receipt cost over time</h2>
+          <div id="chart-time-cost"></div>
+        </div>
+        <div class="chart">
+          <h2>Tokens over time</h2>
+          <div id="chart-time-tokens"></div>
+        </div>
+        <div class="chart">
+          <h2>Avg latency over time</h2>
+          <div id="chart-time-latency"></div>
+        </div>
+        <div class="chart wide">
+          <h2>Approval vs feedback</h2>
+          <div id="chart-verdict"></div>
+        </div>
         <div class="chart">
           <h2>Admissions by hour</h2>
           <div id="chart-hourly"></div>
@@ -452,6 +499,24 @@
           <h2>Receipt cost by repository</h2>
           <div id="chart-repo"></div>
         </div>
+        <div class="chart wide">
+          <h2>Receipt cost by model</h2>
+          <div id="chart-model"></div>
+        </div>
+      </div>
+      <div class="chart wide">
+        <h2>Model effectiveness</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Model</th><th>Role</th>
+              <th class="num">Calls</th><th class="num">Ok</th>
+              <th class="num">Avg ms</th><th class="num">Receipt</th>
+              <th class="num">Tokens</th><th class="num">Feedback</th>
+            </tr>
+          </thead>
+          <tbody id="model-rows"></tbody>
+        </table>
       </div>
     </section>
     <section id="tab-config" class="panel" role="tabpanel">
@@ -564,6 +629,7 @@
     let historyItems = [];
     let historyPage = 0;
     let poll = 0;
+    let metricsPayload = {};
 
     function token() { return localStorage.getItem(KEY) || ""; }
 
@@ -573,6 +639,12 @@
     function pct(value) {
       return Math.round((Number(value) || 0) * 100) + "%";
     }
+    function esc(text) {
+      return String(text)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/"/g, "&quot;");
+    }
     function hourLabel(iso) {
       const raw = String(iso || "");
       const normalized = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(raw) ? raw : raw + "Z";
@@ -580,34 +652,69 @@
       if (Number.isNaN(d.getTime())) return raw;
       return String(d.getUTCHours()).padStart(2, "0") + ":00";
     }
+    function seriesLabel(range, iso) {
+      const raw = String(iso || "");
+      const normalized = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(raw) ? raw : raw + "Z";
+      const d = new Date(normalized);
+      if (Number.isNaN(d.getTime())) return raw;
+      const pad = (n) => String(n).padStart(2, "0");
+      if (range === "hour") return pad(d.getUTCHours()) + ":00";
+      if (range === "day" || range === "week") return pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate());
+      if (range === "month") return d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1);
+      return String(d.getUTCFullYear());
+    }
+    function axisTitle(range) {
+      return ({
+        hour: "Hour (UTC)",
+        day: "Day (UTC)",
+        week: "Week start (UTC)",
+        month: "Month (UTC)",
+        year: "Year (UTC)",
+      })[range] || "Time (UTC)";
+    }
     function bucketKey(item) {
       return item.status === "blocked" || item.status === "complete" ? item.status : "active";
     }
     function repoLabel(row) {
-      const name = String(row.repository || row.label || "");
+      const name = String(row.repository || row.model || row.label || "");
       const parts = name.split("/");
       return parts[parts.length - 1] || name;
+    }
+    function formatTick(tick) {
+      if (Number.isInteger(tick)) return String(tick);
+      if (Math.abs(tick) >= 100) return tick.toFixed(0);
+      if (Math.abs(tick) >= 1) return tick.toFixed(2);
+      return tick.toFixed(4);
+    }
+    function chartAxis(max, left, right, top, innerH, w) {
+      const ticks = [0, max / 2, max];
+      return ticks.map((tick) => {
+        const y = top + innerH - (tick / max) * innerH;
+        return '<line class="chart-axis" x1="' + left + '" y1="' + y.toFixed(1) +
+          '" x2="' + (w - right) + '" y2="' + y.toFixed(1) +
+          '" stroke="rgba(42,50,56,.16)"/>' +
+          '<text class="chart-axis" x="' + (left - 8) + '" y="' + (y + 3).toFixed(1) +
+          '" text-anchor="end">' + formatTick(tick) + '</text>';
+      }).join("");
     }
     function barChart(rows, valueKey, color, opts) {
       opts = opts || {};
       const legend = opts.legend || "";
       const yLabel = opts.yLabel || "";
       const timeScale = !!opts.timeScale;
+      const range = opts.range || "";
       if (!rows || !rows.length) return '<p class="empty">No data yet.</p>';
       const max = Math.max(1, ...rows.map((row) => Number(row[valueKey]) || 0));
       const w = 640, h = 260, left = 64, right = 16, top = 28, bottom = 72, gap = 3;
       const innerW = w - left - right;
       const innerH = h - top - bottom;
       const bw = Math.max(4, (innerW - gap * (rows.length - 1)) / rows.length);
-      const ticks = [0, max / 2, max];
-      const axis = ticks.map((tick) => {
-        const y = top + innerH - (tick / max) * innerH;
-        return '<line class="chart-axis" x1="' + left + '" y1="' + y.toFixed(1) +
-          '" x2="' + (w - right) + '" y2="' + y.toFixed(1) +
-          '" stroke="rgba(42,50,56,.16)"/>' +
-          '<text class="chart-axis" x="' + (left - 8) + '" y="' + (y + 3).toFixed(1) +
-          '" text-anchor="end">' + (Number.isInteger(tick) ? String(tick) : tick.toFixed(2)) + '</text>';
-      }).join("");
+      const skip = opts.skip || (timeScale ? 3 : (rows.length > 16 ? 2 : 1));
+      const labelFn = opts.label || ((row) => {
+        if (range) return seriesLabel(range, row.start);
+        return timeScale ? hourLabel(row.hour || row.start) : repoLabel(row);
+      });
+      const axis = chartAxis(max, left, right, top, innerH, w);
       const yTitle = yLabel
         ? '<text class="chart-axis" x="14" y="' + (top + innerH / 2) +
           '" text-anchor="middle" transform="rotate(-90 14 ' + (top + innerH / 2) + ')">' + yLabel + '</text>'
@@ -617,25 +724,80 @@
         const bh = (v / max) * innerH;
         const x = left + i * (bw + gap);
         const y = top + innerH - bh;
-        const label = timeScale ? hourLabel(row.hour) : repoLabel(row);
-        const show = timeScale ? (i % 3 === 0 || i === rows.length - 1) : true;
+        const label = labelFn(row, i);
+        const show = (i % skip === 0) || i === rows.length - 1;
         const cx = (x + bw / 2).toFixed(1);
         const tick = show
           ? '<text class="chart-axis" x="' + cx + '" y="' + (top + innerH + 14) +
-            '" text-anchor="end" transform="rotate(-40 ' + cx + ' ' + (top + innerH + 14) + ')">' + label + '</text>'
+            '" text-anchor="end" transform="rotate(-40 ' + cx + ' ' + (top + innerH + 14) + ')">' + esc(label) + '</text>'
           : "";
-        return '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + bw.toFixed(1) +
-          '" height="' + Math.max(bh, 1).toFixed(1) + '" fill="' + color + '" rx="2"/>' + tick;
+        const tip = (opts.title ? opts.title(row, v) : (label + ": " + formatTick(v)));
+        return '<rect data-i="' + i + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + bw.toFixed(1) +
+          '" height="' + Math.max(bh, 1).toFixed(1) + '" fill="' + color + '" rx="2"><title>' +
+          esc(tip) + '</title></rect>' + tick;
       }).join("");
-      const xTitle = timeScale
+      const xCaption = opts.xLabel || (timeScale || range ? (range ? axisTitle(range) : "Hour (UTC)") : "");
+      const xTitle = xCaption
         ? '<text class="chart-axis" x="' + (left + innerW / 2) + '" y="' + (h - 6) +
-          '" text-anchor="middle">Hour (UTC)</text>'
+          '" text-anchor="middle">' + xCaption + '</text>'
         : "";
       const legendHtml = legend
         ? '<div class="chart-legend"><i style="background:' + color + '"></i>' + legend + '</div>'
         : "";
       return legendHtml + '<svg viewBox="0 0 ' + w + ' ' + h + '" role="img">' +
         yTitle + '<g class="chart-plot">' + axis + bars + '</g>' + xTitle + '</svg>';
+    }
+    function stackedChart(rows, parts, opts) {
+      opts = opts || {};
+      if (!rows || !rows.length) return '<p class="empty">No data yet.</p>';
+      const range = opts.range || "day";
+      const max = Math.max(1, ...rows.map((row) => parts.reduce((sum, part) => sum + (Number(row[part.key]) || 0), 0)));
+      const w = 640, h = 260, left = 64, right = 16, top = 28, bottom = 72, gap = 3;
+      const innerW = w - left - right;
+      const innerH = h - top - bottom;
+      const bw = Math.max(4, (innerW - gap * (rows.length - 1)) / rows.length);
+      const skip = opts.skip || (rows.length > 16 ? 4 : (rows.length > 12 ? 2 : 1));
+      const axis = chartAxis(max, left, right, top, innerH, w);
+      const yTitle = '<text class="chart-axis" x="14" y="' + (top + innerH / 2) +
+        '" text-anchor="middle" transform="rotate(-90 14 ' + (top + innerH / 2) + ')">Reviews</text>';
+      const bars = rows.map((row, i) => {
+        const x = left + i * (bw + gap);
+        let y = top + innerH;
+        const chunks = parts.map((part) => {
+          const v = Number(row[part.key]) || 0;
+          const bh = (v / max) * innerH;
+          y -= bh;
+          const tip = seriesLabel(range, row.start) + ": " + part.legend + " " + v;
+          return '<rect data-i="' + i + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) +
+            '" width="' + bw.toFixed(1) + '" height="' + Math.max(bh, v ? 1 : 0).toFixed(1) +
+            '" fill="' + part.color + '"><title>' + esc(tip) + '</title></rect>';
+        }).join("");
+        const label = seriesLabel(range, row.start);
+        const show = (i % skip === 0) || i === rows.length - 1;
+        const cx = (x + bw / 2).toFixed(1);
+        const tick = show
+          ? '<text class="chart-axis" x="' + cx + '" y="' + (top + innerH + 14) +
+            '" text-anchor="end" transform="rotate(-40 ' + cx + ' ' + (top + innerH + 14) + ')">' + esc(label) + '</text>'
+          : "";
+        return chunks + tick;
+      }).join("");
+      const xTitle = '<text class="chart-axis" x="' + (left + innerW / 2) + '" y="' + (h - 6) +
+        '" text-anchor="middle">' + axisTitle(range) + '</text>';
+      const legendHtml = '<div class="chart-legend">' + parts.map((part) =>
+        '<i style="background:' + part.color + '"></i>' + part.legend
+      ).join(" ") + '</div>';
+      return legendHtml + '<svg viewBox="0 0 ' + w + ' ' + h + '" role="img">' +
+        yTitle + '<g class="chart-plot">' + axis + bars + '</g>' + xTitle + '</svg>';
+    }
+    function bindChartClicks(id, rows, describe) {
+      const root = document.getElementById(id);
+      if (!root) return;
+      root.querySelectorAll("rect[data-i]").forEach((el) => {
+        el.addEventListener("click", () => {
+          const row = rows[Number(el.getAttribute("data-i"))];
+          if (row) document.getElementById("metrics-focus").textContent = describe(row);
+        });
+      });
     }
 
     function paintStatus(status) {
@@ -771,7 +933,29 @@
       document.getElementById("history-next").disabled = historyPage >= pages - 1;
     }
 
+    function paintTimeCharts() {
+      const rangeEl = document.getElementById("metrics-range");
+      const range = rangeEl ? rangeEl.value : "day";
+      const rows = ((metricsPayload.series || {})[range]) || [];
+      const describe = (row) => seriesLabel(range, row.start) + " · " +
+        (row.reviews || 0) + " reviews · " + money(row.cost_usd) + " · " +
+        (row.tokens || 0) + " tokens · " + Math.round(row.avg_latency_ms || 0) + " ms · " +
+        (row.comment || 0) + " approve · " + (row.request_changes || 0) + " feedback";
+      const timeOpts = (legend, yLabel) => ({ legend, yLabel, range });
+      document.getElementById("chart-time-reviews").innerHTML = barChart(rows, "reviews", "#2a3238", timeOpts("Reviews", "Count"));
+      document.getElementById("chart-time-cost").innerHTML = barChart(rows, "cost_usd", "#3d6b4f", timeOpts("Receipt USD", "USD"));
+      document.getElementById("chart-time-tokens").innerHTML = barChart(rows, "tokens", "#5b6e7a", timeOpts("Tokens", "Tokens"));
+      document.getElementById("chart-time-latency").innerHTML = barChart(rows, "avg_latency_ms", "#b54a28", timeOpts("Avg latency", "ms"));
+      document.getElementById("chart-verdict").innerHTML = stackedChart(rows, [
+        { key: "comment", color: "#3d6b4f", legend: "Approve (comment)" },
+        { key: "request_changes", color: "#b54a28", legend: "Feedback (request changes)" },
+      ], { range });
+      ["chart-time-reviews", "chart-time-cost", "chart-time-tokens", "chart-time-latency", "chart-verdict"].forEach((id) => {
+        bindChartClicks(id, rows, describe);
+      });
+    }
     function paintMetrics(payload) {
+      metricsPayload = payload || {};
       const t = payload.totals || {};
       const e = payload.efficiency || {};
       const s = payload.spend || {};
@@ -784,14 +968,48 @@
       document.getElementById("m-cpr").textContent = money(e.cost_per_review);
       document.getElementById("m-spend").textContent = (s.hour_used || 0) + " / " + (s.hour_limit || 0);
       document.getElementById("m-tokens").textContent = t.tokens ?? "0";
+      document.getElementById("m-approve").textContent = pct(e.comment_rate);
+      document.getElementById("m-feedback").textContent = pct(e.request_changes_rate);
+      document.getElementById("m-tpr").textContent = Math.round(e.avg_tokens_per_review || 0);
+      document.getElementById("m-cpb").textContent = money(e.cost_per_blocking);
+      paintTimeCharts();
       document.getElementById("chart-hourly").innerHTML = barChart(payload.hourly || [], "count", "#b54a28", {
-        legend: "Admissions",
+        legend: "Admissions (24h ledger)",
         yLabel: "Count",
         timeScale: true,
       });
       document.getElementById("chart-repo").innerHTML = barChart(payload.by_repo || [], "cost_usd", "#3d6b4f", {
         legend: "Receipt cost",
         yLabel: "USD",
+      });
+      const models = payload.by_model || [];
+      document.getElementById("chart-model").innerHTML = barChart(models, "cost_usd", "#2a3238", {
+        legend: "Receipt cost",
+        yLabel: "USD",
+        label: (row) => repoLabel(row) + (row.role ? " · " + row.role : ""),
+        title: (row, v) => (row.model || "") + " " + (row.role || "") + ": " + money(v) +
+          " · " + pct(row.feedback_rate) + " feedback · " + Math.round(row.avg_latency_ms || 0) + " ms",
+      });
+      bindChartClicks("chart-model", models, (row) =>
+        (row.model || "") + " · " + (row.role || "") + " · " + money(row.cost_usd) +
+        " · ok " + pct(row.ok_rate) + " · feedback " + pct(row.feedback_rate) +
+        " · " + Math.round(row.avg_latency_ms || 0) + " ms"
+      );
+      const body = document.getElementById("model-rows");
+      body.innerHTML = "";
+      models.forEach((row) => {
+        const tr = document.createElement("tr");
+        [
+          row.model, row.role, row.calls, pct(row.ok_rate),
+          Math.round(row.avg_latency_ms || 0), money(row.cost_usd),
+          row.tokens, pct(row.feedback_rate),
+        ].forEach((value, i) => {
+          const td = document.createElement("td");
+          if (i >= 2) td.className = "num";
+          td.textContent = value == null ? "" : String(value);
+          tr.appendChild(td);
+        });
+        body.appendChild(tr);
       });
     }
 
@@ -899,6 +1117,7 @@
     }
 
     document.getElementById("kanban-limit").onchange = () => paintKanban(historyItems);
+    document.getElementById("metrics-range").onchange = () => paintTimeCharts();
     document.getElementById("history-prev").onclick = () => {
       historyPage -= 1;
       paintHistory();
