@@ -163,7 +163,7 @@ def _rank(severity: str) -> int:
 
 
 CREDIT_SUMMARY = (
-    "The review did not run because the model workspace is out of credits. "
+    "The review is incomplete because the model workspace is out of credits. "
     "Add credits, then re-run the review."
 )
 
@@ -535,8 +535,7 @@ def run_review(
     verdict = "request_changes" if blocking else "comment"
     failed = [call for call in calls if not call.ok]
     wallet_miss = bool(failed) and all(_credit_shortage(call.error) for call in failed)
-    model_findings = [item for item in findings if item.source != "gate"]
-    if not blocking and not model_findings and wallet_miss:
+    if not blocking and wallet_miss:
         verdict = "skipped"
         summary = CREDIT_SUMMARY
     elif not findings:

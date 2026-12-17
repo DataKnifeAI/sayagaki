@@ -694,7 +694,7 @@ def test_credit_word_without_wallet_status_is_not_a_skip(tmp_path: Path) -> None
     assert any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
 
 
-def test_credit_gap_keeps_the_successful_scout_findings(tmp_path: Path) -> None:
+def test_credit_gap_skips_partial_coverage(tmp_path: Path) -> None:
     note = {
         "path": "cart.py",
         "line": 12,
@@ -744,9 +744,10 @@ def test_credit_gap_keeps_the_successful_scout_findings(tmp_path: Path) -> None:
         gates_only=False,
         again=False,
     )
-    assert appraisal.verdict == "comment"
-    assert any(item.title == note["title"] for item in appraisal.findings)
+    assert appraisal.verdict == "skipped"
     assert not any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
+    assert "credits" in appraisal.summary.lower()
+    assert review_event(appraisal.to_dict()) is None
 
 
 def test_mixed_down_and_credit_still_requests_changes(tmp_path: Path) -> None:
