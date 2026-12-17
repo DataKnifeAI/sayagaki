@@ -77,6 +77,63 @@ def test_extra_words_are_not_a_command() -> None:
     )
 
 
+def test_top_level_review_from_org_member() -> None:
+    command = parse_review_command(
+        {
+            "action": "created",
+            "issue": {
+                "number": 19,
+                "pull_request": {"url": "https://api.github.com/repos/org/repo/pulls/19"},
+            },
+            "comment": {
+                "body": "@sayagaki review",
+                "user": {"login": "lee"},
+                "author_association": "MEMBER",
+            },
+        }
+    )
+    assert command is not None
+    assert command.action == "review"
+    assert command.scope == "all"
+    assert command.pull_request == "19"
+    assert command.reason == ""
+
+
+def test_review_keeps_an_optional_reason() -> None:
+    command = parse_review_command(
+        {
+            "action": "created",
+            "issue": {"number": 19, "pull_request": {}},
+            "comment": {
+                "body": "@sayagaki review topped up credits\n",
+                "user": {"login": "lee"},
+                "author_association": "OWNER",
+            },
+        }
+    )
+    assert command is not None
+    assert command.action == "review"
+    assert command.reason == "topped up credits"
+
+
+def test_review_in_a_thread_is_ignored() -> None:
+    assert (
+        parse_review_command(
+            {
+                "action": "created",
+                "pull_request": {"number": 8},
+                "comment": {
+                    "body": "@sayagaki review",
+                    "in_reply_to_id": 9,
+                    "user": {"login": "lee"},
+                    "author_association": "OWNER",
+                },
+            }
+        )
+        is None
+    )
+
+
 def test_outside_collaborator_cannot_command() -> None:
     assert (
         parse_review_command(

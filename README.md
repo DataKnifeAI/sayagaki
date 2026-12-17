@@ -106,6 +106,7 @@ Exit codes: `0` clean or notes only, `2` blocking findings, `3` round limit or b
 | `SAYAGAKI_MAX_ROUNDS` | Model rounds on one branch, default `2` |
 | `SAYAGAKI_MAX_REVIEWS_PER_HOUR` | Model reviews in a rolling hour, default `24` |
 | `SAYAGAKI_MAX_REVIEWS_PER_PR_PER_HOUR` | Model reviews for one pull request in a rolling hour, default `4` |
+| `SAYAGAKI_MAX_REVIEW_RECOVERIES_PER_PR_PER_HOUR` | Extra `@sayagaki review` rounds after that cap, default `2` |
 | `SAYAGAKI_MAX_REVIEWS_PER_REPO_PER_DAY` | Model reviews for one repository in a rolling day, default `0` (off) |
 | `SAYAGAKI_URL` | Hosted review base URL for MCP pre-GitHub appraisals |
 | `SAYAGAKI_API_TOKEN` | Bootstrap admin bearer on the server; a minted review token for MCP/CI |

@@ -52,6 +52,9 @@ def admit_review(
     channel: str = "github",
     pr_key: str = "",
     pr_hour_limit: int = 0,
+    recovery: bool = False,
+    recovery_limit: int = 0,
+    reason: str = "",
     now: datetime | None = None,
 ) -> str | None:
     """Check spend caps and record the charge under one ledger lock."""
@@ -64,16 +67,37 @@ def admit_review(
             channel=channel,
             pr_key=pr_key,
             pr_hour_limit=pr_hour_limit,
+            recovery=recovery,
+            recovery_limit=recovery_limit,
             now=now,
         )
         if blocked:
             return blocked
+        using_recovery = False
+        if recovery and pr_key:
+            using_recovery = (
+                spend_blocked(
+                    path,
+                    repository=repository,
+                    hour_limit=hour_limit,
+                    day_limit=day_limit,
+                    channel=channel,
+                    pr_key=pr_key,
+                    pr_hour_limit=pr_hour_limit,
+                    recovery=False,
+                    recovery_limit=0,
+                    now=now,
+                )
+                is not None
+            )
         record_review(
             path,
             repository=repository,
             head_sha=head_sha,
             channel=channel,
             pr_key=pr_key,
+            recovery=using_recovery,
+            reason=reason if using_recovery else "",
             now=now,
         )
         return None
@@ -119,6 +143,8 @@ def spend_blocked(
     channel: str = "github",
     pr_key: str = "",
     pr_hour_limit: int = 0,
+    recovery: bool = False,
+    recovery_limit: int = 0,
     now: datetime | None = None,
 ) -> str | None:
     stamp = _now(now)
@@ -128,6 +154,7 @@ def spend_blocked(
     hour_used = 0
     day_used = 0
     pr_hour_used = 0
+    recovery_used = 0
     for item in entries:
         created = _parse(str(item.get("at") or ""))
         if created is None:
@@ -142,6 +169,8 @@ def spend_blocked(
             and str(item.get("pr_key") or "") == pr_key
         ):
             pr_hour_used += 1
+            if item.get("recovery"):
+                recovery_used += 1
         if (
             created >= day_cutoff
             and _channel(item) == channel
@@ -155,6 +184,13 @@ def spend_blocked(
     if pr_key and pr_hour_limit <= 0:
         return "max_reviews_per_pr_per_hour=0 (model review disabled)"
     if pr_key and pr_hour_used >= pr_hour_limit:
+        if recovery and recovery_limit > 0 and recovery_used < recovery_limit:
+            return None
+        if recovery and recovery_limit > 0:
+            return (
+                f"{recovery_used} recovery reviews for {repository} {pr_key} "
+                f"in the last hour, cap {recovery_limit}"
+            )
         return (
             f"{pr_hour_used} model reviews for {repository} {pr_key} "
             f"in the last hour, cap {pr_hour_limit}"
@@ -173,6 +209,8 @@ def record_review(
     head_sha: str,
     channel: str = "github",
     pr_key: str = "",
+    recovery: bool = False,
+    reason: str = "",
     now: datetime | None = None,
 ) -> None:
     stamp = _now(now)
@@ -183,13 +221,17 @@ def record_review(
         created = _parse(str(item.get("at") or ""))
         if created is not None and created >= cutoff:
             kept.append(item)
-    kept.append(
-        {
-            "at": stamp.isoformat(),
-            "repository": repository,
-            "head_sha": head_sha,
-            "channel": channel,
-            "pr_key": pr_key,
-        }
-    )
+    entry: dict[str, Any] = {
+        "at": stamp.isoformat(),
+        "repository": repository,
+        "head_sha": head_sha,
+        "channel": channel,
+        "pr_key": pr_key,
+    }
+    if recovery:
+        entry["recovery"] = True
+        note = reason.strip()[:240]
+        if note:
+            entry["reason"] = note
+    kept.append(entry)
     save_ledger(path, kept)

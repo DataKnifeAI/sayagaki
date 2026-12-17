@@ -481,6 +481,8 @@ def review_request(
     head_sha = str(payload.get("head_sha") or "unknown").strip() or "unknown"
     gates_only = bool(payload.get("gates_only"))
     again = bool(payload.get("again"))
+    recovery = bool(payload.get("recovery"))
+    reason = str(payload.get("reason") or "").strip()
     replay = bool(payload.get("replay"))
     as_json = bool(payload.get("json", True))
 
@@ -555,6 +557,8 @@ def review_request(
             verify=False,
             gates_only=gates_only,
             again=again,
+            recovery=recovery,
+            reason=reason,
         )
     except RoundLimit as exc:
         return 409, json.dumps({"error": str(exc)}) + "\n", "application/json"

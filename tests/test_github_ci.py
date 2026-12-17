@@ -924,3 +924,101 @@ def test_github_command_approve_posts_an_approval(
     assert len(commands) == 1
     reviews = [item for item in calls if item[1].endswith("/reviews")]
     assert reviews[0][2]["event"] == "APPROVE"
+
+
+def test_github_command_review_posts_a_recovery_round(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sayagaki.github_ci import github_command
+
+    event = tmp_path / "event.json"
+    event.write_text(
+        json.dumps(
+            {
+                "action": "created",
+                "issue": {
+                    "number": 19,
+                    "pull_request": {"url": "https://api.github.com/repos/DataKnifeAI/sayagaki/pulls/19"},
+                },
+                "comment": {
+                    "body": "@sayagaki review topped up credits",
+                    "user": {"login": "lee"},
+                    "author_association": "MEMBER",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    review_path = tmp_path / "review.json"
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("SAYAGAKI_URL", "http://example.invalid")
+    monkeypatch.setenv("SAYAGAKI_API_TOKEN", "token")
+    monkeypatch.setenv("REVIEW_JSON", str(review_path))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "DataKnifeAI/sayagaki")
+    monkeypatch.setenv("GH_TOKEN", "token")
+    monkeypatch.setattr("sayagaki.github_ci.github_publish", lambda: 0)
+    git_calls: list[tuple[str, ...]] = []
+    head = {"sha": "mainsha"}
+
+    def fake_git(*args: str) -> str:
+        git_calls.append(args)
+        if args[:2] == ("rev-parse", "HEAD"):
+            return head["sha"]
+        if args[:2] == ("checkout", "--detach"):
+            head["sha"] = "deadbeef"
+            return ""
+        if args[0] == "fetch":
+            return ""
+        return "diff --git"
+
+    monkeypatch.setattr("sayagaki.github_ci._git", fake_git)
+    calls: list[tuple[str, str, dict | None]] = []
+
+    class FakeResponse:
+        def __init__(self, payload: object) -> None:
+            self._payload = json.dumps(payload).encode("utf-8")
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def fake_urlopen(request, timeout=60):
+        url = request.full_url
+        payload = json.loads(request.data.decode("utf-8")) if request.data else None
+        calls.append((request.get_method(), url, payload))
+        if url.endswith("/pulls/19"):
+            return FakeResponse(
+                {
+                    "number": 19,
+                    "head": {"sha": "deadbeef", "ref": "topic"},
+                    "base": {"ref": "main"},
+                }
+            )
+        if url.endswith("/v1/review"):
+            assert payload is not None
+            assert payload["again"] is True
+            assert payload["recovery"] is True
+            assert payload["reason"] == "topped up credits"
+            assert payload["pull_request"] == "19"
+            return FakeResponse(
+                {
+                    "verdict": "skipped",
+                    "summary": "ok",
+                    "head_sha": "deadbeef",
+                    "findings": [],
+                    "calls": [],
+                }
+            )
+        raise AssertionError(url)
+
+    monkeypatch.setattr("sayagaki.github_ci.urllib.request.urlopen", fake_urlopen)
+    assert github_command() == 0
+    assert ("fetch", "origin", "pull/19/head") in git_calls
+    assert ("checkout", "--detach", "FETCH_HEAD") in git_calls
+    assert not any(item[1].endswith("/v1/command") for item in calls)
+    assert any(item[1].endswith("/v1/review") for item in calls)

@@ -40,6 +40,7 @@ class Settings:
     max_reviews_per_hour: int = 24
     max_reviews_per_pr_per_hour: int = 4
     max_reviews_per_repo_per_day: int = 0
+    max_review_recoveries_per_pr_per_hour: int = 2
     spend_pr: str = ""
 
     @property
@@ -145,6 +146,9 @@ def load_settings(repo: Path) -> Settings:
     day_raw = os.environ.get("SAYAGAKI_MAX_REVIEWS_PER_REPO_PER_DAY", "").strip() or str(
         review.get("max_reviews_per_repo_per_day") or "0"
     )
+    recovery_raw = os.environ.get(
+        "SAYAGAKI_MAX_REVIEW_RECOVERIES_PER_PR_PER_HOUR", ""
+    ).strip() or str(review.get("max_review_recoveries_per_pr_per_hour") or "2")
     return Settings(
         api_key=api_key,
         base_url=os.environ.get("OPENAI_BASE_URL", DEFAULT_BASE_URL).strip() or DEFAULT_BASE_URL,
@@ -160,6 +164,7 @@ def load_settings(repo: Path) -> Settings:
         max_reviews_per_hour=int(hour_raw),
         max_reviews_per_pr_per_hour=int(pr_hour_raw),
         max_reviews_per_repo_per_day=int(day_raw),
+        max_review_recoveries_per_pr_per_hour=int(recovery_raw),
     )
 
 
