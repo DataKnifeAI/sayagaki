@@ -625,6 +625,31 @@ def test_dual_scout_failure_requests_changes(tmp_path: Path) -> None:
     assert any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
 
 
+def test_credit_shortage_skips_without_blocking(tmp_path: Path) -> None:
+    error = (
+        "HTTP 403: Workspace monthly budget of $10.00 exceeded. "
+        "Contact your org admin."
+    )
+
+    class OutOfCredits:
+        def complete(self, *, role: str, model: str, system: str, user: str):
+            return {}, ModelCall(role=role, model=model, ok=False, latency_ms=1, error=error)
+
+    appraisal = run_review(
+        _settings(tmp_path),
+        _diff(tmp_path),
+        OutOfCredits(),
+        verify=False,
+        gates_only=False,
+        again=False,
+    )
+    assert appraisal.verdict == "skipped"
+    assert not any(item.blocking for item in appraisal.findings)
+    assert not any(item.title == "Incomplete scout coverage" for item in appraisal.findings)
+    assert "credits" in appraisal.summary.lower()
+    assert review_event(appraisal.to_dict()) is None
+
+
 def test_incomplete_adjudicator_schema_blocks_coverage(tmp_path: Path) -> None:
     bug = {
         "path": "cart.py",

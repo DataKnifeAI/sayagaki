@@ -162,6 +162,23 @@ def _rank(severity: str) -> int:
     return {"info": 0, "minor": 1, "major": 2, "critical": 3}.get(severity, 1)
 
 
+CREDIT_SUMMARY = (
+    "The review did not run because the model workspace is out of credits. "
+    "Add credits, then re-run the review."
+)
+
+
+def _credit_shortage(error: str) -> bool:
+    text = (error or "").lower()
+    return any(token in text for token in ("budget", "credit", "quota", "payment required"))
+
+
+def _credit_gap(call_a: ModelCall, call_b: ModelCall) -> bool:
+    return (not call_a.ok and _credit_shortage(call_a.error)) or (
+        not call_b.ok and _credit_shortage(call_b.error)
+    )
+
+
 def _incomplete_coverage(call_a: ModelCall, call_b: ModelCall) -> Finding:
     failed = []
     if not call_a.ok:
@@ -398,12 +415,16 @@ def run_review(
                 )
                 calls.append(call_b)
             incomplete = not call_a.ok or not call_b.ok
+            credit_gap = _credit_gap(call_a, call_b)
             adjudication_ok = True
             if not call_a.ok and not call_b.ok:
-                notes.append(
-                    f"Both scouts failed: {call_a.error or call_b.error or 'no reply'}"
-                )
-                notes.append("Incomplete scout coverage is not a clean appraisal.")
+                if credit_gap:
+                    notes.append(CREDIT_SUMMARY)
+                else:
+                    notes.append(
+                        f"Both scouts failed: {call_a.error or call_b.error or 'no reply'}"
+                    )
+                    notes.append("Incomplete scout coverage is not a clean appraisal.")
                 scout_a: list[Finding] = []
                 scout_b: list[Finding] = []
                 disputed: list[Finding] = []
@@ -413,7 +434,10 @@ def run_review(
                 if not call_b.ok:
                     notes.append(f"Scout B failed: {call_b.error}")
                 if incomplete:
-                    notes.append("Incomplete scout coverage is not a clean appraisal.")
+                    if credit_gap:
+                        notes.append(CREDIT_SUMMARY)
+                    else:
+                        notes.append("Incomplete scout coverage is not a clean appraisal.")
                 scout_a = _findings_from_payload(payload_a, "scout_a") if call_a.ok else []
                 scout_b = _findings_from_payload(payload_b, "scout_b") if call_b.ok else []
                 confirmed, disputed = merge_scouts(scout_a, scout_b)
@@ -485,7 +509,7 @@ def run_review(
                     if item.fingerprint not in seen and item.severity not in BLOCKING:
                         item.blocking = False
                         findings.append(item)
-            if incomplete:
+            if incomplete and not credit_gap:
                 findings.append(_incomplete_coverage(call_a, call_b))
             covered = (not incomplete) and adjudication_ok
 
@@ -496,7 +520,10 @@ def run_review(
     findings = _drop_closed(findings, closed, diff.paths)
     blocking = [item for item in findings if item.blocking]
     verdict = "request_changes" if blocking else "comment"
-    if not findings:
+    if not blocking and any(_credit_shortage(call.error) and not call.ok for call in calls):
+        verdict = "skipped"
+        summary = CREDIT_SUMMARY
+    elif not findings:
         summary = "No defects found in this appraisal."
     elif blocking:
         summary = f"{len(blocking)} blocking finding(s) need a fix before merge."

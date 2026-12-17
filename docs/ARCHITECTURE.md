@@ -28,7 +28,7 @@ All three calls use one OpenAI-compatible client. `OPENAI_BASE_URL` starts at Op
 - A fingerprint stays closed after it drops out of a later review, unless its file changes again.
 - Only confirmed `critical` and `major` findings request changes.
 - A pull request review approves when the verdict is `comment` and no finding is blocking. Notes do not withhold the approval.
-- Incomplete scout coverage is not a clean appraisal. A missing, failed, or unparseable scout reply requests changes.
+- Incomplete scout coverage is not a clean appraisal. A missing, failed, or unparseable scout reply requests changes. A provider credit or budget error skips the review and does not request changes.
 - A branch head stops after two model rounds unless the caller passes `--again` or an operator posts `@sayagaki review`. A new commit resets the head and can start another review.
 - The same head is not sent to the models again.
 - Model reviews stop at 6 in a rolling hour, and at 8 per repository in a rolling day. The ledger survives a restart.
