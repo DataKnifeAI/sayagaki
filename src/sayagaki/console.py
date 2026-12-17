@@ -137,14 +137,23 @@ def metrics(state_root: Path, settings: Settings, *, now: datetime | None = None
     stamp = now or datetime.now(UTC)
     if stamp.tzinfo is None:
         stamp = stamp.replace(tzinfo=UTC)
-    items = _review_items(state_root)
+    ledger = load_ledger(state_root / "spend.json")
+    records = _review_records(state_root)
+    items = []
+    for item, _ in records:
+        repo = item["repository"]
+        row = _enrich_review(item, ledger)
+        row["repository"] = repo
+        items.append(row)
     calls = 0
     ok_calls = 0
     latency = 0
     tokens = 0
     cost = 0.0
     covered = 0
+    blocking = 0
     by_repo: dict[str, dict[str, Any]] = {}
+    verdicts = {"comment": 0, "request_changes": 0, "error": 0, "incomplete": 0}
     for item in items:
         if item["coverage_complete"]:
             covered += 1
@@ -153,6 +162,7 @@ def metrics(state_root: Path, settings: Settings, *, now: datetime | None = None
         ok_calls += int(item["ok_calls"])
         latency += int(item["latency_ms"])
         tokens += int(item["tokens"])
+        blocking += int(item["blocking"])
         repo = by_repo.setdefault(
             item["repository"],
             {"repository": item["repository"], "reviews": 0, "cost_usd": 0.0, "calls": 0},
@@ -160,12 +170,19 @@ def metrics(state_root: Path, settings: Settings, *, now: datetime | None = None
         repo["reviews"] += 1
         repo["cost_usd"] = round(repo["cost_usd"] + float(item["cost_usd"]), 6)
         repo["calls"] += int(item["calls"])
+        if not item["coverage_complete"]:
+            verdicts["incomplete"] += 1
+        elif item["verdict"] == "request_changes":
+            verdicts["request_changes"] += 1
+        elif item["verdict"] == "error":
+            verdicts["error"] += 1
+        else:
+            verdicts["comment"] += 1
     counts = {"total": len(items), "active": 0, "complete": 0, "blocked": 0}
     for item in items:
         counts[item["status"]] = counts.get(item["status"], 0) + 1
     hour_cutoff = stamp - timedelta(hours=1)
     day_cutoff = stamp - timedelta(hours=24)
-    ledger = load_ledger(state_root / "spend.json")
     hour_used = 0
     day_used = 0
     hourly_map: dict[str, int] = defaultdict(int)
@@ -187,6 +204,7 @@ def metrics(state_root: Path, settings: Settings, *, now: datetime | None = None
         }
         for offset in range(23, -1, -1)
     ]
+    finished = verdicts["comment"] + verdicts["request_changes"] + verdicts["error"]
     call_ok_rate = (ok_calls / calls) if calls else 0.0
     coverage_rate = (covered / len(items)) if items else 0.0
     avg_latency = (latency / calls) if calls else 0.0
@@ -203,12 +221,20 @@ def metrics(state_root: Path, settings: Settings, *, now: datetime | None = None
             "calls": calls,
             "ok_calls": ok_calls,
             "tokens": tokens,
+            "blocking": blocking,
         },
         "efficiency": {
             "call_ok_rate": call_ok_rate,
             "coverage_rate": coverage_rate,
             "avg_latency_ms": avg_latency,
             "cost_per_review": round(cost_per_review, 6),
+            "avg_tokens_per_review": (tokens / len(items)) if items else 0.0,
+            "blocking_per_review": (blocking / len(items)) if items else 0.0,
+            "cost_per_blocking": round(cost / blocking, 6) if blocking else 0.0,
+            "comment_rate": (verdicts["comment"] / finished) if finished else 0.0,
+            "request_changes_rate": (
+                (verdicts["request_changes"] / finished) if finished else 0.0
+            ),
         },
         "spend": {
             "hour_limit": settings.max_reviews_per_hour,
@@ -218,14 +244,17 @@ def metrics(state_root: Path, settings: Settings, *, now: datetime | None = None
             "day_used": day_used,
         },
         "hourly": hourly,
+        "series": _metrics_series(items, stamp),
+        "verdicts": verdicts,
+        "by_model": _metrics_by_model(records),
         "by_repo": sorted(by_repo.values(), key=lambda row: row["repository"]),
     }
 
 
-def _review_items(state_root: Path) -> list[dict[str, Any]]:
-    items: list[dict[str, Any]] = []
+def _review_records(state_root: Path) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    rows: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
     if not state_root.is_dir():
-        return items
+        return rows
     for path, channel, repository in _state_files(state_root):
         state = load_state(path)
         reviews = state.get("reviews") or {}
@@ -234,9 +263,191 @@ def _review_items(state_root: Path) -> list[dict[str, Any]]:
         for key, record in reviews.items():
             if not isinstance(record, dict):
                 continue
-            items.append(_review_row(str(key), record, repository=repository, channel=channel))
-    items.sort(key=lambda row: (row["repository"], row["key"]))
-    return items
+            calls = [item for item in (record.get("calls") or []) if isinstance(item, dict)]
+            rows.append(
+                (
+                    _review_row(str(key), record, repository=repository, channel=channel),
+                    calls,
+                )
+            )
+    rows.sort(key=lambda pair: (pair[0]["repository"], pair[0]["key"]))
+    return rows
+
+
+def _review_items(state_root: Path) -> list[dict[str, Any]]:
+    return [item for item, _ in _review_records(state_root)]
+
+
+def _empty_bucket(start: datetime) -> dict[str, Any]:
+    return {
+        "start": start.isoformat(),
+        "reviews": 0,
+        "cost_usd": 0.0,
+        "tokens": 0,
+        "latency_ms": 0,
+        "avg_latency_ms": 0.0,
+        "comment": 0,
+        "request_changes": 0,
+        "error": 0,
+        "blocking": 0,
+    }
+
+
+def _hour_floor(stamp: datetime) -> datetime:
+    return stamp.replace(minute=0, second=0, microsecond=0)
+
+
+def _day_floor(stamp: datetime) -> datetime:
+    return stamp.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _week_floor(stamp: datetime) -> datetime:
+    day = _day_floor(stamp)
+    return day - timedelta(days=day.weekday())
+
+
+def _month_floor(stamp: datetime) -> datetime:
+    return _day_floor(stamp).replace(day=1)
+
+
+def _year_floor(stamp: datetime) -> datetime:
+    return _month_floor(stamp).replace(month=1)
+
+
+def _prev_month(stamp: datetime) -> datetime:
+    if stamp.month == 1:
+        return stamp.replace(year=stamp.year - 1, month=12)
+    return stamp.replace(month=stamp.month - 1)
+
+
+def _series_starts(stamp: datetime, kind: str) -> list[datetime]:
+    if kind == "hour":
+        end = _hour_floor(stamp)
+        return [end - timedelta(hours=offset) for offset in range(23, -1, -1)]
+    if kind == "day":
+        end = _day_floor(stamp)
+        return [end - timedelta(days=offset) for offset in range(29, -1, -1)]
+    if kind == "week":
+        end = _week_floor(stamp)
+        return [end - timedelta(weeks=offset) for offset in range(11, -1, -1)]
+    if kind == "month":
+        cur = _month_floor(stamp)
+        windows = []
+        for _ in range(12):
+            windows.append(cur)
+            cur = _prev_month(cur)
+        windows.reverse()
+        return windows
+    end = _year_floor(stamp)
+    return [end.replace(year=end.year - offset) for offset in range(4, -1, -1)]
+
+
+def _series_floor(stamp: datetime, kind: str) -> datetime:
+    if kind == "hour":
+        return _hour_floor(stamp)
+    if kind == "day":
+        return _day_floor(stamp)
+    if kind == "week":
+        return _week_floor(stamp)
+    if kind == "month":
+        return _month_floor(stamp)
+    return _year_floor(stamp)
+
+
+def _add_series_item(bucket: dict[str, Any], item: dict[str, Any]) -> None:
+    bucket["reviews"] += 1
+    bucket["cost_usd"] = round(bucket["cost_usd"] + float(item["cost_usd"]), 6)
+    bucket["tokens"] += int(item["tokens"])
+    bucket["latency_ms"] += int(item["latency_ms"])
+    bucket["blocking"] += int(item["blocking"])
+    if not item["coverage_complete"]:
+        return
+    if item["verdict"] == "request_changes":
+        bucket["request_changes"] += 1
+    elif item["verdict"] == "error":
+        bucket["error"] += 1
+    else:
+        bucket["comment"] += 1
+
+
+def _metrics_series(
+    items: list[dict[str, Any]], stamp: datetime
+) -> dict[str, list[dict[str, Any]]]:
+    series: dict[str, list[dict[str, Any]]] = {}
+    for kind in ("hour", "day", "week", "month", "year"):
+        starts = _series_starts(stamp, kind)
+        buckets = {start.isoformat(): _empty_bucket(start) for start in starts}
+        for item in items:
+            created = _parse_stamp(str(item.get("updated") or ""))
+            if created is None:
+                continue
+            key = _series_floor(created, kind).isoformat()
+            if key not in buckets:
+                continue
+            _add_series_item(buckets[key], item)
+        rows = []
+        for start in starts:
+            bucket = buckets[start.isoformat()]
+            reviews = int(bucket["reviews"])
+            bucket["avg_latency_ms"] = (bucket["latency_ms"] / reviews) if reviews else 0.0
+            rows.append(bucket)
+        series[kind] = rows
+    return series
+
+
+def _metrics_by_model(
+    records: list[tuple[dict[str, Any], list[dict[str, Any]]]],
+) -> list[dict[str, Any]]:
+    agg: dict[tuple[str, str], dict[str, Any]] = {}
+    seen: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for item, calls in records:
+        review_id = f"{item['channel']}|{item['repository']}|{item['key']}"
+        for call in calls:
+            model = str(call.get("model") or "unknown")
+            role = str(call.get("role") or "")
+            key = (model, role)
+            row = agg.setdefault(
+                key,
+                {
+                    "model": model,
+                    "role": role,
+                    "calls": 0,
+                    "ok": 0,
+                    "latency_ms": 0,
+                    "tokens": 0,
+                    "cost_usd": 0.0,
+                    "reviews": 0,
+                    "comment": 0,
+                    "request_changes": 0,
+                },
+            )
+            row["calls"] += 1
+            if call.get("ok"):
+                row["ok"] += 1
+            row["latency_ms"] += int(call.get("latency_ms") or 0)
+            row["tokens"] += int(call.get("prompt_tokens") or 0) + int(
+                call.get("completion_tokens") or 0
+            )
+            row["cost_usd"] = round(row["cost_usd"] + float(call.get("cost_usd") or 0), 6)
+            if review_id in seen[key]:
+                continue
+            seen[key].add(review_id)
+            row["reviews"] += 1
+            if not item["coverage_complete"]:
+                continue
+            if item["verdict"] == "request_changes":
+                row["request_changes"] += 1
+            elif item["verdict"] != "error":
+                row["comment"] += 1
+    rows = []
+    for row in agg.values():
+        finished = int(row["comment"]) + int(row["request_changes"])
+        row["ok_rate"] = (row["ok"] / row["calls"]) if row["calls"] else 0.0
+        row["avg_latency_ms"] = (row["latency_ms"] / row["calls"]) if row["calls"] else 0.0
+        row["feedback_rate"] = (row["request_changes"] / finished) if finished else 0.0
+        rows.append(row)
+    rows.sort(key=lambda row: (-float(row["cost_usd"]), row["model"], row["role"]))
+    return rows
 
 
 def _state_files(state_root: Path) -> list[tuple[Path, str, str]]:
