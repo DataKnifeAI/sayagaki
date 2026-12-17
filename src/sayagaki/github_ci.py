@@ -252,15 +252,25 @@ def github_publish() -> int:
         url = f"https://api.github.com/repos/{repo}/pulls/{number}/reviews"
     else:
         url = f"https://api.github.com/repos/{repo}/issues/{number}/comments"
-    if not _post_github(url, headers, payload):
-        if kind == "review" and payload.get("comments"):
-            # A rejected inline comment must not drop the review event.
-            fallback = dict(payload)
-            fallback.pop("comments", None)
-            if not _post_github(url, headers, fallback):
-                return 1
-        else:
-            return 1
+    submitted = _post_github(url, headers, payload)
+    if not submitted and kind == "review" and payload.get("comments"):
+        # A rejected inline comment must not drop the review event.
+        fallback = dict(payload)
+        fallback.pop("comments", None)
+        submitted = _post_github(url, headers, fallback)
+    if not submitted and kind == "review" and payload.get("event") == "APPROVE":
+        # Org policy can reject APPROVE. A COMMENT stamp is not an approval.
+        comment_payload = {key: value for key, value in payload.items() if key != "comments"}
+        comment_payload["event"] = "COMMENT"
+        body = str(comment_payload.get("body") or "").strip()
+        notice = (
+            "GitHub rejected the approve review. This comment is the stamp; "
+            "it does not approve the pull request."
+        )
+        comment_payload["body"] = f"{notice}\n\n{body}".strip()
+        submitted = _post_github(url, headers, comment_payload)
+    if not submitted:
+        return 1
     if kind == "review":
         keep = {
             finding_key(item)
@@ -462,7 +472,8 @@ def _post_github(url: str, headers: dict[str, str], payload: dict[str, Any]) -> 
         with urllib.request.urlopen(request, timeout=60) as response:
             response.read()
     except urllib.error.HTTPError as exc:
-        print(exc.read().decode("utf-8", errors="replace"))
+        body = exc.read().decode("utf-8", errors="replace").strip() or "(empty body)"
+        print(f"GitHub HTTP {exc.code}: {body}")
         return False
     except (urllib.error.URLError, TimeoutError) as exc:
         print(str(exc))
