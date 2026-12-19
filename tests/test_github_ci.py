@@ -109,12 +109,13 @@ def test_github_check_config_runs_without_package_dependencies() -> None:
     assert "httpx" not in completed.stderr
 
 
-def test_sayagaki_review_caller_points_at_github_workflows() -> None:
+def test_sayagaki_review_caller_points_at_sunobe() -> None:
     text = (ROOT / ".github/workflows/review.yml").read_text(encoding="utf-8")
     assert (
-        "DataKnifeAI/github-workflows/.github/workflows/sayagaki-review.yml@main"
+        "DataKnifeAI/sunobe/.github/workflows/sayagaki-review.yml@main"
         in text
     )
+    assert "DataKnifeAI/github-workflows/" not in text
     assert "reusable-sayagaki-review.yml" not in text
     assert "sayagaki_ref:" in text
     # dc8a87f returned 2 on request_changes; the action fails any nonzero exit.
@@ -139,6 +140,15 @@ def test_sayagaki_review_caller_points_at_github_workflows() -> None:
     assert "publish-dispatch:" not in text
     assert not (ROOT / ".github/workflows/reusable-review.yml").exists()
     assert not (ROOT / ".github/actions/review/action.yml").exists()
+
+
+def test_ci_mirror_points_at_sunobe() -> None:
+    text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert "DataKnifeAI/sunobe/.github/workflows/mirror.yml@main" in text
+    assert "github-workflows" not in text
+    assert "db98461dab59608a362f9966ba16edb0f33c2b9a" not in text
+    assert "GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}" in text
+    assert "wait_for: make verify" not in text
 
 
 @pytest.mark.skipif(not WORKFLOWS_ROOT.is_dir(), reason="sibling github-workflows checkout")

@@ -29,20 +29,14 @@ jobs:
 
   push-to-gitlab:
     name: Push to GitLab
-    runs-on: ubuntu-latest
+    uses: DataKnifeAI/sunobe/.github/workflows/mirror.yml@main
     needs:
       - verify
     if: >-
       always() &&
       needs.verify.result == 'success' &&
       github.event_name == 'push' && github.ref == 'refs/heads/main'
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Push to GitLab
-        uses: DataKnifeAI/github-workflows/.github/actions/push-gitlab-mirror@db98461dab59608a362f9966ba16edb0f33c2b9a
-        with:
-          gitlab_mirror_path: dk-raas/dkai/agents/sayagaki
-          gitlab_token: ${{ secrets.GITLAB_TOKEN }}
+    secrets:
+      GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+    with:
+      gitlab_mirror_path: dk-raas/dkai/agents/sayagaki
