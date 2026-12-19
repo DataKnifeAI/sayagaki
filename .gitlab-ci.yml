@@ -4,69 +4,26 @@
 # Group CI vars (dk-raas/dkai): HARBOR_*
 # Project vars: SAYAGAKI_CONFIG (nprd routing) and NPRD_APPS_KUBECONFIG.
 # Do not read FACELESS_CONFIG here. That group file routes Freya to prd-apps.
+# Catalog publish.yml builds library/sayagaki (Dockerfile). Operator stays
+# in-repo (second image). Deploy is multi-ns, not catalog deploy.yml.
+# GitHub already runs make verify — do not repeat language tests here.
+include:
+  - project: dk-raas/dkai/devops/sunobe
+    file:
+      - /gitlab/publish.yml
 
 stages:
-  - test
+  - build
   - docker
   - deploy
 
 variables:
-  HARBOR_PROJECT: library
-  REVIEW_IMAGE: sayagaki
+  IMAGE_NAME: sayagaki
   OPERATOR_IMAGE: sayagaki-operator
-  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
-  PIP_DISABLE_PIP_VERSION_CHECK: "1"
-  CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
-  CARGO_TERM_COLOR: "always"
 
 workflow:
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-
-test-python:
-  stage: test
-  image: harbor.dataknife.net/dockerhub/library/python:3.12-slim
-  tags:
-    - kubernetes
-  cache:
-    key:
-      files:
-        - pyproject.toml
-      prefix: py312-slim
-    paths:
-      - .cache/pip
-  before_script:
-    - apt-get update && apt-get install -y --no-install-recommends git make
-  script:
-    - pip install -e ".[dev]"
-    - python -m ruff check src tests
-    - python -m pytest -q
-
-test-operator:
-  stage: test
-  image: rust:1.89-bookworm
-  tags:
-    - kubernetes
-  # The nprd runner defaults to 1 CPU / 2Gi. Cargo needs the higher cap.
-  variables:
-    KUBERNETES_CPU_REQUEST: "2"
-    KUBERNETES_CPU_LIMIT: "2"
-    KUBERNETES_MEMORY_REQUEST: "3Gi"
-    KUBERNETES_MEMORY_LIMIT: "4Gi"
-    CARGO_BUILD_JOBS: "2"
-  cache:
-    key:
-      files:
-        - Cargo.lock
-        - Cargo.toml
-      prefix: cargo
-    paths:
-      - .cargo/registry
-      - .cargo/git
-      - target
-  script:
-    - cargo test --workspace
 
 .harbor-auth: &harbor-auth
   - |
@@ -82,43 +39,17 @@ test-operator:
       printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$HARBOR_REGISTRY" "$AUTH" > ~/.docker/config.json
     fi
 
-.publish_template: &publish_template
+publish-operator:
   stage: docker
   image:
     name: moby/buildkit:rootless
     entrypoint: [""]
   tags:
     - kubernetes
+  interruptible: false
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   before_script: *harbor-auth
-
-publish-review:
-  <<: *publish_template
-  needs:
-    - test-python
-    - test-operator
-  script:
-    - |
-      set -euo pipefail
-      DEST="$HARBOR_REGISTRY/$HARBOR_PROJECT/$REVIEW_IMAGE"
-      SHA_TAG="${CI_COMMIT_SHORT_SHA:-$CI_PIPELINE_ID}"
-      echo "Building $REVIEW_IMAGE → $DEST (sha=$SHA_TAG)"
-      buildctl-daemonless.sh build \
-        --frontend dockerfile.v0 \
-        --local context=. \
-        --local dockerfile=. \
-        --opt filename=Dockerfile \
-        --import-cache type=registry,ref="$DEST:buildcache",ignore-error=true \
-        --export-cache type=registry,ref="$DEST:buildcache",mode=max \
-        --output type=image,name="$DEST:latest",push=true \
-        --output type=image,name="$DEST:$SHA_TAG",push=true
-
-publish-operator:
-  <<: *publish_template
-  needs:
-    - test-python
-    - test-operator
   # BuildKit does not see the GitLab cache. Dependency reuse is the
   # cargo-chef layer plus the registry cache below.
   variables:
@@ -130,7 +61,7 @@ publish-operator:
     - |
       set -euo pipefail
       DEST="$HARBOR_REGISTRY/$HARBOR_PROJECT/$OPERATOR_IMAGE"
-      SHA_TAG="${CI_COMMIT_SHORT_SHA:-$CI_PIPELINE_ID}"
+      SHA_TAG="$CI_COMMIT_SHA"
       echo "Building $OPERATOR_IMAGE → $DEST (sha=$SHA_TAG)"
       buildctl-daemonless.sh build \
         --frontend dockerfile.v0 \
@@ -144,14 +75,11 @@ publish-operator:
 
 deploy:
   stage: deploy
-  image: alpine/k8s:1.31.5
+  image: harbor.dataknife.net/dockerhub/alpine/k8s:1.36.6
   tags:
     - kubernetes
   interruptible: false
   resource_group: sayagaki-nprd
-  needs:
-    - publish-review
-    - publish-operator
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   variables:
@@ -223,12 +151,12 @@ deploy:
   script:
     - |
       set -euo pipefail
-      SHA_TAG="${CI_COMMIT_SHORT_SHA:-$CI_PIPELINE_ID}"
+      SHA_TAG="${CI_COMMIT_SHA}"
       NAMESPACE="$(cat /tmp/sayagaki-operator-ns)"
       REVIEW_NAMESPACE="$(cat /tmp/sayagaki-review-ns)"
       REVIEW_NAME="$(cat /tmp/sayagaki-review-name)"
       OPERATOR_IMAGE_REF="$HARBOR_REGISTRY/$HARBOR_PROJECT/$OPERATOR_IMAGE:$SHA_TAG"
-      REVIEW_IMAGE_REF="$HARBOR_REGISTRY/$HARBOR_PROJECT/$REVIEW_IMAGE:$SHA_TAG"
+      REVIEW_IMAGE_REF="$HARBOR_REGISTRY/$HARBOR_PROJECT/$IMAGE_NAME:$SHA_TAG"
       KUBE_CONTEXT="nprd-apps"
       wait_deploy_image() {
         _ns="$1"; _dep="$2"; _want="$3"; _timeout="${4:-300}"
@@ -390,9 +318,9 @@ deploy:
         sayagaki.dataknife.ai/deployed-sha="$CI_COMMIT_SHA" \
         --overwrite
       wait_deploy_image "$NAMESPACE" sayagaki-operator "$OPERATOR_IMAGE_REF" 300
-      echo "Applying the review resource with image $HARBOR_REGISTRY/$HARBOR_PROJECT/$REVIEW_IMAGE:$SHA_TAG"
+      echo "Applying the review resource with image $HARBOR_REGISTRY/$HARBOR_PROJECT/$IMAGE_NAME:$SHA_TAG"
       migrate_review_volume
-      REVIEW_REPOSITORY="$HARBOR_REGISTRY/$HARBOR_PROJECT/$REVIEW_IMAGE"
+      REVIEW_REPOSITORY="$HARBOR_REGISTRY/$HARBOR_PROJECT/$IMAGE_NAME"
       _get_status=0
       _get_out="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get sayagaki "$REVIEW_NAME" 2>&1)" || _get_status=$?
       if [ "$_get_status" -eq 0 ]; then
