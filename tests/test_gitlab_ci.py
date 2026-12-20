@@ -3,6 +3,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_deploy_review_image_uses_catalog_short_sha() -> None:
+    text = (ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8")
+    assert 'REVIEW_SHA_TAG="${CI_COMMIT_SHORT_SHA}"' in text
+    assert 'OPERATOR_SHA_TAG="${CI_COMMIT_SHA}"' in text
+    assert 'REVIEW_IMAGE_REF="$HARBOR_REGISTRY/$HARBOR_PROJECT/$IMAGE_NAME:$REVIEW_SHA_TAG"' in text
+    assert (
+        'OPERATOR_IMAGE_REF="$HARBOR_REGISTRY/$HARBOR_PROJECT/$OPERATOR_IMAGE:$OPERATOR_SHA_TAG"'
+        in text
+    )
+    assert '\\"tag\\":\\"${REVIEW_SHA_TAG}\\"' in text
+    assert 'tag: \\"${REVIEW_SHA_TAG}\\"' in text
+
+
 def test_migrate_patches_replicas_instead_of_scale() -> None:
     text = (ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8")
     assert "set_deploy_replicas" in text
