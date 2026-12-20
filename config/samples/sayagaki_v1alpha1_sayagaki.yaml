@@ -25,7 +25,7 @@ spec:
   models:
     scoutA: z-ai/glm-5.3-flash
     scoutB: qwen/qwen4-35b-a3b
-    adjudicator: z-ai/glm-5.3
+    adjudicator: z-ai/glm-5.4
   storage:
     size: 2Gi
   ingress:

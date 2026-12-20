@@ -12,7 +12,7 @@ from dotenv import dotenv_values, load_dotenv
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_SCOUT_A = "z-ai/glm-5.3-flash"
 DEFAULT_SCOUT_B = "qwen/qwen4-35b-a3b"
-DEFAULT_ADJUDICATOR = "z-ai/glm-5.3"
+DEFAULT_ADJUDICATOR = "z-ai/glm-5.4"
 DEFAULT_EFFORT = "low"
 MODEL_OPTIONS = (
     DEFAULT_SCOUT_A,
