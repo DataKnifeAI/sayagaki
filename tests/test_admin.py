@@ -108,7 +108,7 @@ def test_admin_html_hides_login_when_session_token_exists(tmp_path: Path) -> Non
         assert 'document.documentElement.classList.add("authed")' in body
         assert "html.authed .login-overlay" in body
         assert "res.status === 401" in body
-        assert "res.status === 403" in body
+        assert "res.status === 403" not in body
         assert "function dropSession" in body
         assert 'classList.remove("authed")' in body
     finally:

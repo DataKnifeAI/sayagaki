@@ -1230,7 +1230,7 @@
       const text = await res.text();
       let body = {};
       try { body = text ? JSON.parse(text) : {}; } catch { body = { error: text }; }
-      if (res.status === 401 || res.status === 403) dropSession();
+      if (res.status === 401) dropSession();
       if (!res.ok) throw new Error(body.error || res.statusText);
       return body;
     }
@@ -1280,7 +1280,6 @@
         tokensEl.appendChild(tr);
       });
       whoEl.textContent = localStorage.getItem(USER) || "admin";
-      signoutEl.classList.remove("hidden");
       document.documentElement.classList.add("authed");
       loginEl.classList.add("hidden");
       if (poll) clearInterval(poll);
