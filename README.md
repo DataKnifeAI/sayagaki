@@ -57,7 +57,7 @@ MCP tools are `review_local` and `review_diff`. When `SAYAGAKI_URL` and `SAYAGAK
 |------|---------|--------------|
 | Scout A | `z-ai/glm-5.3-flash` | Every model review |
 | Scout B | `qwen/qwen4-35b-a3b` | Every model review, in parallel |
-| Adjudicator | `z-ai/glm-5.3` | Scout disagreement or a major finding |
+| Adjudicator | `z-ai/glm-5.4` | Scout disagreement or a major finding |
 
 Override the ids in `sayagaki.toml` or the environment. Point `OPENAI_BASE_URL` at Billet when the GPU host is ready. Local model names replace the OpenRouter ids in the same three roles.
 

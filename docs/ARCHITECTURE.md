@@ -19,7 +19,7 @@ diff
 |------|---------|-----|
 | Scout A | `z-ai/glm-5.3-flash` | First pass over the hunks |
 | Scout B | `qwen/qwen4-35b-a3b` | Second family, same hunks |
-| Adjudicator | `z-ai/glm-5.3` | Keep or drop disputed and major findings |
+| Adjudicator | `z-ai/glm-5.4` | Keep or drop disputed and major findings |
 
 All three calls use one OpenAI-compatible client. `OPENAI_BASE_URL` starts at OpenRouter and can later point at Billet.
 
