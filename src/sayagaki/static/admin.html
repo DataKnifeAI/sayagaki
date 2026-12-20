@@ -7,6 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700;800&family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    if (localStorage.getItem("sayagaki.token")) document.documentElement.classList.add("authed");
+  </script>
   <style>
     :root {
       --bone: #e6e2d6;
@@ -43,29 +46,22 @@
     }
     .hero {
       position: relative;
-      min-height: 15.5rem;
-      display: grid;
-      align-items: end;
+      min-height: 11.25rem;
       overflow: hidden;
-      color: #f7f1e6;
-      background:
-        radial-gradient(ellipse 60% 80% at 12% 20%, rgba(181,74,40,.38), transparent 58%),
-        radial-gradient(ellipse 50% 70% at 92% 10%, rgba(61,107,79,.28), transparent 52%),
-        #2a3238;
+      color: var(--ash);
+      background: #f3eee3;
+      border-bottom: 3px solid var(--ember);
     }
-    .hero__veil {
-      position: absolute; inset: 0;
-      background:
-        linear-gradient(112deg, rgba(20,28,32,.78) 0%, rgba(20,28,32,.48) 42%, rgba(20,28,32,.12) 100%),
-        linear-gradient(180deg, rgba(20,28,32,.18) 0%, transparent 40%, rgba(20,28,32,.55) 100%);
-      pointer-events: none;
-    }
+    .hero__art { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
     .hero__content {
-      position: relative; z-index: 2;
-      width: min(100% - 2.2rem, 60rem);
+      position: relative;
+      z-index: 3;
+      width: min(100% - 2.2rem, 76rem);
       margin: 0 auto;
-      padding: 2.4rem 0 1.55rem;
-      display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem;
+      min-height: 11.25rem;
+      padding: 1.5rem 0 1.15rem;
+      display: flex;
+      align-items: end;
       animation: rise .7s ease-out .1s both;
     }
     .hero h1 {
@@ -74,30 +70,9 @@
       font-size: clamp(1.85rem, 5.2vw, 2.85rem);
       font-weight: 800;
       letter-spacing: -0.035em;
-      line-height: 1;
-      color: var(--mist);
-      text-shadow: 0 2px 0 rgba(0,0,0,.2), 0 10px 28px rgba(0,0,0,.35);
+      line-height: .92;
+      color: var(--ash);
     }
-    .hero__sub {
-      margin: .45rem 0 0;
-      font-size: .92rem;
-      font-weight: 600;
-      color: rgba(242,239,230,.82);
-    }
-    .wave { display: block; width: 100%; height: 2.85rem; margin-top: -1px; }
-    .btn-logout {
-      flex: 0 0 auto;
-      appearance: none;
-      background: rgba(242,239,230,.14);
-      color: #f7f1e6;
-      border: 1px solid rgba(242,239,230,.42);
-      border-radius: .3rem;
-      padding: .48rem .85rem;
-      font: 700 .88rem var(--font-body);
-      cursor: pointer;
-    }
-    .btn-logout:hover { background: rgba(242,239,230,.28); }
-    .btn-logout.hidden { display: none; }
     main {
       max-width: 76rem;
       margin: 0 auto;
@@ -105,11 +80,12 @@
       animation: rise .65s ease-out .18s both;
     }
     .trail {
-      display: flex; flex-wrap: wrap; gap: 0;
+      display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0;
       margin: 0 0 1.1rem;
       border-bottom: 3px solid var(--slate);
     }
-    .trail button {
+    .trail__tabs { display: flex; flex-wrap: wrap; gap: 0; }
+    .trail [role="tab"] {
       appearance: none; border: 0; background: transparent;
       font: 700 .9rem var(--font-display);
       color: var(--muted);
@@ -118,11 +94,38 @@
       border-bottom: 3px solid transparent;
       margin-bottom: -3px;
     }
-    .trail button[aria-selected="true"] {
+    .trail [role="tab"][aria-selected="true"] {
       color: var(--ember);
       border-bottom-color: var(--ember-hot);
       background: linear-gradient(180deg, transparent, rgba(181,74,40,.1));
     }
+    .trail__user {
+      margin-left: auto;
+      display: none;
+      align-items: center;
+      gap: .65rem;
+      padding: 0 0 .4rem .5rem;
+    }
+    html.authed .trail__user { display: flex; }
+    .trail__user span {
+      font: 600 .9rem var(--font-body);
+      color: var(--ash);
+    }
+    .btn-icon {
+      appearance: none;
+      width: 2.25rem;
+      height: 2.25rem;
+      padding: 0;
+      display: grid;
+      place-items: center;
+      background: #fff;
+      color: var(--ash);
+      border: 1px solid var(--line);
+      border-radius: .3rem;
+      cursor: pointer;
+    }
+    .btn-icon svg { width: 1.15rem; height: 1.15rem; display: block; }
+    .btn-icon:hover { border-color: var(--ember); color: var(--ember); }
     .panel { display: none; }
     .panel.active { display: block; animation: rise .35s ease-out; }
     .lede { margin: 0 0 1rem; color: var(--muted); font-size: .95rem; max-width: 40rem; }
@@ -299,6 +302,7 @@
       padding: 1.25rem;
       background: var(--veil);
     }
+    html.authed .login-overlay { display: none !important; }
     .login-card {
       width: min(22rem, 100%);
       display: flex; flex-direction: column; gap: .75rem;
@@ -316,7 +320,17 @@
       font-weight: 700;
     }
     .login-lead { margin: 0; font-size: .82rem; line-height: 1.4; color: var(--muted); }
-    .login-sso { width: 100%; justify-content: center; }
+    .login-card .row-icon { display: flex; justify-content: center; }
+    .login-sso {
+      width: 3rem;
+      height: 3rem;
+      border-radius: .4rem;
+      background: var(--ember);
+      color: #fff;
+      border: 0;
+    }
+    .login-sso:hover { background: var(--ember-hot); color: #fff; border-color: var(--ember-hot); }
+    .login-sso svg { width: 1.4rem; height: 1.4rem; }
     .login-divider {
       display: flex; align-items: center; gap: .65rem;
       color: var(--muted); font-size: .68rem; letter-spacing: .06em; text-transform: uppercase;
@@ -395,35 +409,68 @@
     td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     @media (max-width: 52rem) {
       .kanban { grid-template-columns: 1fr; }
+      .trail__user { width: 100%; margin: .35rem 0 0; padding-left: 0; }
     }
     @media (max-width: 40rem) {
-      .hero { min-height: 12.5rem; }
+      .hero { min-height: 9.5rem; }
+      .hero__content { min-height: 9.5rem; }
       .hero h1 { font-size: 1.7rem; }
     }
   </style>
 </head>
 <body>
   <header class="hero">
-    <div class="hero__veil"></div>
+    <svg class="hero__art" viewBox="0 0 1440 220" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <defs>
+        <linearGradient id="washi" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#f7f3ea"/>
+          <stop offset="1" stop-color="#eee6d6"/>
+        </linearGradient>
+        <pattern id="fiber" width="120" height="80" patternUnits="userSpaceOnUse">
+          <path d="M6 10h18 M40 22h12 M78 8h16 M14 48h10 M92 54h20 M52 70h14" stroke="#cbbda4" stroke-opacity=".35" stroke-width="1"/>
+          <path d="M0 40 Q30 36 60 42 T120 38" fill="none" stroke="#d8cbb3" stroke-opacity=".4" stroke-width=".8"/>
+        </pattern>
+      </defs>
+      <rect width="1440" height="220" fill="url(#washi)"/>
+      <rect width="1440" height="220" fill="url(#fiber)"/>
+      <ellipse cx="1180" cy="40" rx="280" ry="90" fill="#dce8df" opacity=".55"/>
+      <path d="M-20 190 C240 150 520 210 860 168 C1120 140 1320 188 1460 160" fill="none" stroke="#b54a28" stroke-opacity=".18" stroke-width="18"/>
+      <line x1="0" y1="196" x2="1440" y2="196" stroke="#b54a28" stroke-opacity=".35" stroke-width="2"/>
+      <g transform="translate(64,36)">
+        <line x1="10" y1="0" x2="10" y2="148" stroke="#3d6b4f" stroke-opacity=".55" stroke-width="2"/>
+        <circle cx="10" cy="18" r="5" fill="none" stroke="#2a3238" stroke-width="1.6"/>
+        <circle cx="10" cy="74" r="5" fill="none" stroke="#2a3238" stroke-width="1.6"/>
+        <circle cx="10" cy="130" r="5" fill="none" stroke="#2a3238" stroke-width="1.6"/>
+      </g>
+      <g transform="translate(1268,48)">
+        <rect x="0" y="0" width="88" height="88" fill="#9a2f1c"/>
+        <rect x="8" y="8" width="72" height="72" fill="none" stroke="#f4ead2" stroke-width="2"/>
+        <path d="M28 64 V28 M44 64 V22 M60 64 V34" stroke="#f4ead2" stroke-width="5" stroke-linecap="square"/>
+      </g>
+    </svg>
     <div class="hero__content">
-      <div>
-        <h1>Sayagaki</h1>
-        <p class="hero__sub" id="who">Review console</p>
-      </div>
-      <button type="button" id="signout" class="btn-logout hidden">Log out</button>
+      <h1>Sayagaki</h1>
     </div>
   </header>
-  <svg class="wave" viewBox="0 0 1440 72" preserveAspectRatio="none" aria-hidden="true">
-    <path d="M0 30 C240 68 460 6 720 36 C980 70 1220 10 1440 34 L1440 72 L0 72 Z" fill="#f2efe6"/>
-    <path d="M0 46 C200 16 420 64 720 42 C1040 18 1260 60 1440 44 L1440 72 L0 72 Z" fill="#e6e2d6" opacity="0.95"/>
-  </svg>
   <main>
-    <nav class="trail" id="nav" role="tablist">
+    <nav class="trail" id="nav">
+      <div class="trail__tabs" role="tablist">
       <button type="button" role="tab" data-tab="dashboard" aria-selected="true">Dashboard</button>
       <button type="button" role="tab" data-tab="history" aria-selected="false">History</button>
       <button type="button" role="tab" data-tab="metrics" aria-selected="false">Metrics</button>
       <button type="button" role="tab" data-tab="config" aria-selected="false">Config</button>
       <button type="button" role="tab" data-tab="tokens" aria-selected="false">Tokens</button>
+      </div>
+      <div class="trail__user">
+        <span id="who"></span>
+        <button type="button" class="btn-icon" id="signout" aria-label="Log out" title="Log out">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 4H7a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h3"/>
+            <path d="M15 16l5-4-5-4"/>
+            <path d="M9 12h11"/>
+          </svg>
+        </button>
+      </div>
     </nav>
     <section id="tab-dashboard" class="panel active" role="tabpanel">
       <p class="lede">Live board of stored appraisals. Refreshes every 15 seconds.</p>
@@ -633,7 +680,15 @@
     <div class="login-card">
       <h2 class="login-title">Sign in</h2>
       <p class="login-lead">Authentik SSO, admin password, or a bootstrap bearer.</p>
-      <button type="button" class="primary login-sso" id="sso">Sign in with Authentik</button>
+      <div class="row-icon">
+        <button type="button" class="btn-icon login-sso" id="sso" aria-label="Sign in with Authentik" title="Sign in with Authentik">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2"/>
+            <path d="M7 11V8a5 5 0 0 1 10 0v3"/>
+            <circle cx="12" cy="16" r="1.4"/>
+          </svg>
+        </button>
+      </div>
       <div class="login-divider">or</div>
       <form id="admin-login">
         <label>Username <input name="username" autocomplete="username" value="admin"></label>
@@ -669,6 +724,14 @@
     let metricsPayload = {};
 
     function token() { return localStorage.getItem(KEY) || ""; }
+    function dropSession() {
+      if (poll) clearInterval(poll);
+      poll = 0;
+      localStorage.removeItem(KEY);
+      localStorage.removeItem(USER);
+      document.documentElement.classList.remove("authed");
+      loginEl.classList.remove("hidden");
+    }
 
     function money(value) {
       return "$" + (Number(value) || 0).toFixed(4);
@@ -1167,6 +1230,7 @@
       const text = await res.text();
       let body = {};
       try { body = text ? JSON.parse(text) : {}; } catch { body = { error: text }; }
+      if (res.status === 401 || res.status === 403) dropSession();
       if (!res.ok) throw new Error(body.error || res.statusText);
       return body;
     }
@@ -1217,6 +1281,7 @@
       });
       whoEl.textContent = localStorage.getItem(USER) || "admin";
       signoutEl.classList.remove("hidden");
+      document.documentElement.classList.add("authed");
       loginEl.classList.add("hidden");
       if (poll) clearInterval(poll);
       poll = setInterval(() => { refresh().catch(() => {}); }, 15000);
@@ -1225,7 +1290,12 @@
     async function boot() {
       try {
         if (token()) {
-          await refresh();
+          try { await refresh(); }
+          catch (err) {
+            document.documentElement.classList.remove("authed");
+            loginEl.classList.remove("hidden");
+            errorEl.textContent = err.message;
+          }
           return;
         }
         const status = await fetch("/v1/status").then((r) => r.json());
@@ -1275,18 +1345,25 @@
         localStorage.setItem(USER, session.username || "admin");
         await refresh();
       } catch (err) {
+        document.documentElement.classList.remove("authed");
+        loginEl.classList.remove("hidden");
         errorEl.textContent = err.message;
       }
     };
     document.getElementById("token-login").onsubmit = async (event) => {
       event.preventDefault();
       errorEl.textContent = "";
-      const value = new FormData(event.target).get("token");
-      localStorage.setItem(KEY, String(value || "").trim());
+      const value = String(new FormData(event.target).get("token") || "").trim();
+      if (!value) {
+        errorEl.textContent = "Token required";
+        return;
+      }
+      localStorage.setItem(KEY, value);
       localStorage.setItem(USER, "token");
       try { await refresh(); }
       catch (err) {
-        localStorage.removeItem(KEY);
+        document.documentElement.classList.remove("authed");
+        loginEl.classList.remove("hidden");
         errorEl.textContent = err.message;
       }
     };
