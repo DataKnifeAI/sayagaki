@@ -151,12 +151,13 @@ deploy:
   script:
     - |
       set -euo pipefail
-      SHA_TAG="${CI_COMMIT_SHA}"
+      OPERATOR_SHA_TAG="${CI_COMMIT_SHA}"
+      REVIEW_SHA_TAG="${CI_COMMIT_SHORT_SHA}"
       NAMESPACE="$(cat /tmp/sayagaki-operator-ns)"
       REVIEW_NAMESPACE="$(cat /tmp/sayagaki-review-ns)"
       REVIEW_NAME="$(cat /tmp/sayagaki-review-name)"
-      OPERATOR_IMAGE_REF="$HARBOR_REGISTRY/$HARBOR_PROJECT/$OPERATOR_IMAGE:$SHA_TAG"
-      REVIEW_IMAGE_REF="$HARBOR_REGISTRY/$HARBOR_PROJECT/$IMAGE_NAME:$SHA_TAG"
+      OPERATOR_IMAGE_REF="$HARBOR_REGISTRY/$HARBOR_PROJECT/$OPERATOR_IMAGE:$OPERATOR_SHA_TAG"
+      REVIEW_IMAGE_REF="$HARBOR_REGISTRY/$HARBOR_PROJECT/$IMAGE_NAME:$REVIEW_SHA_TAG"
       KUBE_CONTEXT="nprd-apps"
       wait_deploy_image() {
         _ns="$1"; _dep="$2"; _want="$3"; _timeout="${4:-300}"
@@ -318,17 +319,17 @@ deploy:
         sayagaki.dataknife.ai/deployed-sha="$CI_COMMIT_SHA" \
         --overwrite
       wait_deploy_image "$NAMESPACE" sayagaki-operator "$OPERATOR_IMAGE_REF" 300
-      echo "Applying the review resource with image $HARBOR_REGISTRY/$HARBOR_PROJECT/$IMAGE_NAME:$SHA_TAG"
+      echo "Applying the review resource with image $HARBOR_REGISTRY/$HARBOR_PROJECT/$IMAGE_NAME:$REVIEW_SHA_TAG"
       migrate_review_volume
       REVIEW_REPOSITORY="$HARBOR_REGISTRY/$HARBOR_PROJECT/$IMAGE_NAME"
       _get_status=0
       _get_out="$(kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" get sayagaki "$REVIEW_NAME" 2>&1)" || _get_status=$?
       if [ "$_get_status" -eq 0 ]; then
         kubectl --context "$KUBE_CONTEXT" -n "$REVIEW_NAMESPACE" patch sayagaki "$REVIEW_NAME" --type merge \
-          -p "{\"spec\":{\"replicas\":3,\"image\":{\"repository\":\"${REVIEW_REPOSITORY}\",\"tag\":\"${SHA_TAG}\"}}}"
+          -p "{\"spec\":{\"replicas\":3,\"image\":{\"repository\":\"${REVIEW_REPOSITORY}\",\"tag\":\"${REVIEW_SHA_TAG}\"}}}"
       elif printf '%s\n' "$_get_out" | grep -Eq 'Error from server \(NotFound\)'; then
         sed -e "s|repository: .*|repository: ${REVIEW_REPOSITORY}|" \
-          -e "s|tag: \"0.1.0\"|tag: \"${SHA_TAG}\"|" \
+          -e "s|tag: \"0.1.0\"|tag: \"${REVIEW_SHA_TAG}\"|" \
           config/samples/sayagaki_v1alpha1_sayagaki.yaml > /tmp/sayagaki.yaml
         sed -n '1,/^---$/p' /tmp/sayagaki.yaml | sed '/^---$/d' > /tmp/sayagaki-namespace.yaml
         kubectl --context "$KUBE_CONTEXT" apply --server-side -f /tmp/sayagaki-namespace.yaml
