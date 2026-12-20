@@ -99,6 +99,45 @@ def test_status_includes_models_and_auth_methods(tmp_path: Path) -> None:
         server.server_close()
 
 
+def test_admin_html_hides_login_when_session_token_exists(tmp_path: Path) -> None:
+    server, conn = _start(tmp_path)
+    try:
+        status, _, body = _read(conn, "GET", "/admin")
+        assert status == 200
+        assert 'localStorage.getItem("sayagaki.token")' in body
+        assert 'document.documentElement.classList.add("authed")' in body
+        assert "html.authed .login-overlay" in body
+        assert "res.status === 401" in body
+        assert "res.status === 403" not in body
+        assert "function dropSession" in body
+        assert 'classList.remove("authed")' in body
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_admin_html_uses_washi_slip_hero(tmp_path: Path) -> None:
+    server, conn = _start(tmp_path)
+    try:
+        status, _, body = _read(conn, "GET", "/admin")
+        assert status == 200
+        assert 'class="hero__art"' in body
+        assert 'id="washi"' in body
+        assert 'id="fiber"' in body
+        assert "#9a2f1c" in body
+        assert "trail__user" in body
+        assert 'aria-label="Log out"' in body
+        assert 'aria-label="Sign in with Authentik"' in body
+        assert "hero__sub" not in body
+        assert "Review console" not in body
+        assert "class=\"wave\"" not in body
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+
+
 def test_sso_html_callback_stores_session(tmp_path: Path) -> None:
     server, conn = _start(tmp_path)
     try:
