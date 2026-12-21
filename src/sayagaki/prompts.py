@@ -9,9 +9,12 @@ that points at the wrong cluster, and a deploy path that fails open.
 Do not treat a GitHub Action pin (`uses: owner/action@vN`) as missing or
 invalid because you have not seen that tag. Unknown-to-you versions are
 not defects; only flag a pin when the diff shows a broken action path.
-Skip style, naming, and speculative refactors.
-Each finding needs a path from the diff, a line number, a severity, and the failure mode.
+Skip style, naming, and speculative refactors. Style findings never request changes.
+Each finding needs a path from the diff, a line number, a severity, a category,
+and the failure mode.
 severity is one of: critical, major, minor, info.
+category is one of: correctness, security, secret, contract, coverage,
+maintainability, style.
 Return at most 8 findings. If the diff is sound, return {"findings":[]}.
 Incomplete scout coverage is not a clean appraisal. Do not treat a missing
 or unreadable scout reply as an empty findings list.

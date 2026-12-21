@@ -11,7 +11,10 @@ from sayagaki.approval import (
 def test_clean_appraisal_approves() -> None:
     payload = {"verdict": "comment", "summary": "No defects found.", "findings": []}
     assert review_event(payload) == "APPROVE"
-    assert "Approved." in review_body(payload)
+    body = review_body(payload)
+    assert "## Review Report" in body
+    assert "**Verdict:** comment" in body
+    assert "Approved. No blocking findings." not in body
 
 
 def test_notes_do_not_block_approval() -> None:
@@ -46,8 +49,10 @@ def test_blocking_finding_requests_changes() -> None:
         ],
     }
     assert review_event(payload) == "REQUEST_CHANGES"
-    assert "Changes requested" in review_body(payload)
-    assert "sayagaki-review" in review_body(payload)
+    body = review_body(payload)
+    assert "**Verdict:** request_changes" in body
+    assert "Changes requested for blocking findings." not in body
+    assert "<!-- sayagaki-review -->" in body
     priced = dict(payload)
     priced["round"] = 2
     priced["incremental"] = False
@@ -178,3 +183,77 @@ def test_publish_skips_stale_head() -> None:
     assert label == "stale_head"
     assert kind == "comment"
     assert "skipped" in posted["body"]
+
+
+def _visible(body: str) -> str:
+    return "\n".join(line for line in body.splitlines() if "<!--" not in line)
+
+
+def test_review_body_heading_and_hidden_keyword() -> None:
+    body = review_body({"verdict": "comment", "summary": "clean", "findings": []})
+    assert "## Review Report" in body
+    assert "Sayagaki ›" not in body
+    assert "Sayagaki appraisal" not in body
+    assert "<!-- sayagaki-review -->" in body
+    assert "sayagaki-review" not in _visible(body)
+
+
+def test_review_body_groups_by_severity_then_type() -> None:
+    payload = {
+        "verdict": "request_changes",
+        "summary": "403 dropSession wipes a valid login.",
+        "blocking_floor": "major",
+        "round": 2,
+        "incremental": False,
+        "head_sha": "0a5145daa86a8d7e",
+        "findings": [
+            {
+                "path": "admin.html",
+                "line": 1233,
+                "severity": "major",
+                "category": "correctness",
+                "title": "dropSession on 403",
+                "blocking": True,
+            },
+            {
+                "path": "admin.html",
+                "line": 18,
+                "severity": "minor",
+                "category": "correctness",
+                "title": "stale-token authed flash",
+                "blocking": False,
+            },
+            {
+                "path": "admin.html",
+                "line": 1280,
+                "severity": "minor",
+                "category": "maintainability",
+                "title": "boot failure leaves poll",
+                "blocking": False,
+            },
+            {
+                "path": "admin.html",
+                "line": 910,
+                "severity": "info",
+                "category": "style",
+                "title": "dead hidden toggle",
+                "blocking": False,
+            },
+        ],
+    }
+    body = review_body(payload)
+    major = body.index("<summary>major")
+    minor = body.index("<summary>minor")
+    info = body.index("<summary>info")
+    assert major < minor < info
+    assert "<details open>" in body
+    assert "#### Correctness" in body
+    assert "#### Maintainability" in body
+    assert "#### Style" in body
+    assert "`admin.html:1233` — dropSession on 403" in body
+    assert "`major` `admin.html:1233`" not in body
+    assert "- `correctness`" not in body
+    assert "```mermaid" in body
+    assert "<summary>What this review checks</summary>" in body
+    assert "- Floor: major" in body
+    assert "Blocking floor:" not in body

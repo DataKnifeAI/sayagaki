@@ -41,6 +41,7 @@ class Settings:
     max_reviews_per_pr_per_hour: int = 4
     max_reviews_per_repo_per_day: int = 0
     max_review_recoveries_per_pr_per_hour: int = 2
+    blocking_floor: str = "major"
     spend_pr: str = ""
 
     @property

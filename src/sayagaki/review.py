@@ -317,6 +317,7 @@ def replay_stored_review(settings: Settings, diff: ReviewDiff) -> Appraisal | No
         head_sha=appraisal.head_sha,
         branch=appraisal.branch,
         notes=notes,
+        blocking_floor=appraisal.blocking_floor,
     )
 
 
@@ -530,9 +531,10 @@ def run_review(
             covered = (not incomplete) and adjudication_ok
 
     closed = set(previous.get("closed") or [])
-    findings = stamp(findings)
+    findings = stamp(findings, floor=settings.blocking_floor)
     if not gates_only:
         findings = carry_forward_open(previous, findings, coverage_complete_now=covered)
+        findings = stamp(findings, floor=settings.blocking_floor)
     findings = _drop_closed(findings, closed, diff.paths)
     blocking = [item for item in findings if item.blocking]
     verdict = "request_changes" if blocking else "comment"
@@ -609,6 +611,7 @@ def run_review(
         head_sha=diff.head_sha,
         branch=diff.branch,
         notes=notes,
+        blocking_floor=settings.blocking_floor,
     )
 
 
@@ -713,4 +716,5 @@ def _cached_appraisal(previous: dict, diff: ReviewDiff) -> Appraisal:
         head_sha=diff.head_sha,
         branch=diff.branch,
         notes=["Same head as the last appraisal. Model review was skipped."],
+        blocking_floor=str(previous.get("blocking_floor") or "major"),
     )

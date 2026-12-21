@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from sayagaki.config import MODEL_OPTIONS, Settings
+from sayagaki.models import FINDING_TYPES, SEVERITIES
 from sayagaki.spend import load_ledger
 from sayagaki.store import load_state
 
@@ -25,8 +26,10 @@ CONFIG_FIELDS = (
     "max_reviews_per_pr_per_hour",
     "max_reviews_per_repo_per_day",
     "max_review_recoveries_per_pr_per_hour",
+    "blocking_floor",
 )
 _EFFORTS = {"low", "medium", "high"}
+_FLOORS = {"critical", "major", "minor"}
 _FLOAT_FIELDS = {"timeout_s"}
 _INT_FIELDS = {
     "max_diff_chars",
@@ -110,6 +113,8 @@ def parse_config_patch(payload: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError(f"{key} is required")
             if key == "effort" and text not in _EFFORTS:
                 raise ValueError("effort must be low, medium, or high")
+            if key == "blocking_floor" and text not in _FLOORS:
+                raise ValueError("blocking_floor must be critical, major, or minor")
             parsed[key] = text
     return parsed
 
@@ -154,6 +159,7 @@ def metrics(state_root: Path, settings: Settings, *, now: datetime | None = None
     cost = 0.0
     covered = 0
     blocking = 0
+    finding_totals = {key: 0 for key in (*SEVERITIES, *FINDING_TYPES)}
     by_repo: dict[str, dict[str, Any]] = {}
     verdicts = {"comment": 0, "request_changes": 0, "error": 0, "incomplete": 0}
     for item in items:
@@ -165,6 +171,8 @@ def metrics(state_root: Path, settings: Settings, *, now: datetime | None = None
         latency += int(item["latency_ms"])
         tokens += int(item["tokens"])
         blocking += int(item["blocking"])
+        for key in finding_totals:
+            finding_totals[key] += int(item.get(key) or 0)
         repo = by_repo.setdefault(
             item["repository"],
             {"repository": item["repository"], "reviews": 0, "cost_usd": 0.0, "calls": 0},
@@ -224,6 +232,7 @@ def metrics(state_root: Path, settings: Settings, *, now: datetime | None = None
             "ok_calls": ok_calls,
             "tokens": tokens,
             "blocking": blocking,
+            **finding_totals,
         },
         "efficiency": {
             "call_ok_rate": call_ok_rate,
@@ -280,6 +289,18 @@ def _review_items(state_root: Path) -> list[dict[str, Any]]:
     return [item for item, _ in _review_records(state_root)]
 
 
+def _finding_counts(findings: list[dict[str, Any]]) -> dict[str, int]:
+    counts = {key: 0 for key in (*SEVERITIES, *FINDING_TYPES)}
+    for item in findings:
+        sev = str(item.get("severity") or "").strip().lower()
+        if sev in SEVERITIES:
+            counts[sev] += 1
+        cat = str(item.get("category") or "").strip().lower()
+        if cat in FINDING_TYPES:
+            counts[cat] += 1
+    return counts
+
+
 def _empty_bucket(start: datetime) -> dict[str, Any]:
     return {
         "start": start.isoformat(),
@@ -292,6 +313,7 @@ def _empty_bucket(start: datetime) -> dict[str, Any]:
         "request_changes": 0,
         "error": 0,
         "blocking": 0,
+        **{key: 0 for key in (*SEVERITIES, *FINDING_TYPES)},
     }
 
 
@@ -362,6 +384,8 @@ def _add_series_item(bucket: dict[str, Any], item: dict[str, Any]) -> None:
     bucket["tokens"] += int(item["tokens"])
     bucket["latency_ms"] += int(item["latency_ms"])
     bucket["blocking"] += int(item["blocking"])
+    for key in (*SEVERITIES, *FINDING_TYPES):
+        bucket[key] += int(item.get(key) or 0)
     if not item["coverage_complete"]:
         return
     if item["verdict"] == "request_changes":
@@ -474,6 +498,7 @@ def _review_row(
     branch, _, base_ref = key.partition("|")
     findings = [item for item in (record.get("findings") or []) if isinstance(item, dict)]
     blocking = sum(1 for item in findings if item.get("blocking"))
+    finding_counts = _finding_counts(findings)
     calls = [item for item in (record.get("calls") or []) if isinstance(item, dict)]
     cost = sum(float(item.get("cost_usd") or 0) for item in calls)
     ok_calls = sum(1 for item in calls if item.get("ok"))
@@ -506,6 +531,7 @@ def _review_row(
         "status": status,
         "blocking": blocking,
         "findings": len(findings),
+        **finding_counts,
         "open_findings": [
             {
                 "title": str(item.get("title") or ""),
