@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from sayagaki.models import BLOCKING, Finding
+from sayagaki.models import BLOCKING, Finding, finding_blocks
 
 _SEVERITY_RANK = {"info": 0, "minor": 1, "major": 2, "critical": 3}
 
@@ -21,10 +21,10 @@ def _severity_rank(severity: str) -> int:
 def _raise_blocking_severity(prior: Finding, current: Finding) -> None:
     if _severity_rank(prior.severity) <= _severity_rank(current.severity):
         if prior.blocking and not current.blocking:
-            current.blocking = prior.category != "style" and prior.severity in BLOCKING
+            current.blocking = finding_blocks(prior.severity, prior.category)
         return
     current.severity = prior.severity
-    current.blocking = prior.severity in BLOCKING and current.category != "style"
+    current.blocking = finding_blocks(current.severity, current.category)
 
 
 def review_key(branch: str, base_ref: str) -> str:

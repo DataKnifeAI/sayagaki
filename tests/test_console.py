@@ -470,6 +470,13 @@ def test_config_patch_updates_runtime_models(tmp_path: Path) -> None:
         assert json.loads(raw)["models"]["scout_a"] == "z-ai/glm-5.3-flash"
         status, _, raw = _admin(conn, "GET", "/v1/config")
         assert json.loads(raw)["effort"] == "medium"
+        status, _, raw = _admin(conn, "GET", "/v1/config")
+        assert json.loads(raw)["blocking_floor"] == "major"
+        status, _, raw = _admin(conn, "PATCH", "/v1/config", {"blocking_floor": "critical"})
+        assert status == 200
+        assert json.loads(raw)["blocking_floor"] == "critical"
+        status, _, raw = _admin(conn, "PATCH", "/v1/config", {"blocking_floor": "style"})
+        assert status == 400
         status, _, raw = _admin(conn, "PATCH", "/v1/config", {"api_key": "sk-secret"})
         assert status == 400
     finally:
@@ -832,7 +839,66 @@ def test_admin_html_has_efficiency_charts_and_time_scale(tmp_path: Path) -> None
         assert "function moneyTick" in body
         assert "raw * 1.08" in body
         assert "Math.max(1, ...rows.map" not in body
+        assert 'id="chart-findings"' in body
+        assert 'id="find-group"' in body
+        assert 'id="find-y"' in body
+        assert 'value="rate"' in body
+        assert "function lineChart" in body
+        assert "function stackedChart" in body
+        assert "bh >= 16" in body
+        assert 'name="blocking_floor"' in body
+        assert "m-critical" in body
+        assert "m-major" in body
     finally:
         conn.close()
         server.shutdown()
         server.server_close()
+
+
+def test_metrics_series_counts_findings_by_severity_and_type(tmp_path: Path) -> None:
+    stamp = datetime(2026, 12, 20, 18, 0, tzinfo=UTC)
+    save_state(
+        tmp_path / "DataKnifeAI-sayagaki" / "state.json",
+        {
+            "reviews": {
+                "today|origin/main": {
+                    "rounds": 1,
+                    "last_head": "aaa",
+                    "verdict": "request_changes",
+                    "coverage_complete": True,
+                    "updated": "2026-12-20T17:00:00+00:00",
+                    "findings": [
+                        {
+                            "blocking": True,
+                            "severity": "major",
+                            "category": "correctness",
+                        },
+                        {
+                            "blocking": False,
+                            "severity": "minor",
+                            "category": "style",
+                        },
+                        {
+                            "blocking": False,
+                            "severity": "info",
+                            "category": "style",
+                        },
+                    ],
+                    "calls": [],
+                }
+            }
+        },
+    )
+    payload = metrics(tmp_path, _settings(tmp_path), now=stamp)
+    day = next(row for row in payload["series"]["day"] if row["start"].startswith("2026-12-20"))
+    assert day["reviews"] == 1
+    assert day["major"] == 1
+    assert day["minor"] == 1
+    assert day["info"] == 1
+    assert day["critical"] == 0
+    assert day["correctness"] == 1
+    assert day["style"] == 2
+    assert payload["totals"]["major"] == 1
+    assert payload["totals"]["minor"] == 1
+    assert payload["totals"]["info"] == 1
+    assert payload["totals"]["critical"] == 0

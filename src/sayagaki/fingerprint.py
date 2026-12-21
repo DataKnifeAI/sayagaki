@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 
-from sayagaki.models import Finding
+from sayagaki.models import DEFAULT_FLOOR, Finding, finding_blocks
 
 
 def normalize_title(title: str) -> str:
@@ -20,8 +20,9 @@ def fingerprint_for(finding: Finding) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
-def stamp(findings: list[Finding]) -> list[Finding]:
+def stamp(findings: list[Finding], *, floor: str = DEFAULT_FLOOR) -> list[Finding]:
     for item in findings:
-        item.fingerprint = fingerprint_for(item)
-        item.blocking = item.severity in {"critical", "major"} and item.category != "style"
+        if not item.fingerprint:
+            item.fingerprint = fingerprint_for(item)
+        item.blocking = finding_blocks(item.severity, item.category, floor)
     return findings

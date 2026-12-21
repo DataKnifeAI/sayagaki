@@ -231,6 +231,14 @@
       font-size: .82rem; color: var(--muted); margin: 0 0 .4rem;
     }
     .chart-legend i { width: .7rem; height: .7rem; border-radius: 2px; display: inline-block; }
+    .legend-btn {
+      appearance: none; border: 1px solid var(--line); background: var(--paper);
+      font: 600 .82rem var(--font-body); color: var(--ash);
+      padding: .2rem .5rem; border-radius: .3rem; cursor: pointer;
+      display: inline-flex; align-items: center; gap: .35rem;
+    }
+    .legend-btn i { width: .65rem; height: .65rem; border-radius: 2px; display: inline-block; }
+    .legend-btn.off { opacity: .35; }
     .chart-axis { fill: var(--muted); font-size: 11px; font-family: var(--font-body); }
     label {
       display: block;
@@ -536,6 +544,10 @@
         <div class="stat"><span>Feedback rate</span><b id="m-feedback">—</b></div>
         <div class="stat"><span>Tokens / review</span><b id="m-tpr">—</b></div>
         <div class="stat"><span>Receipt / blocking</span><b id="m-cpb">—</b></div>
+        <div class="stat"><span>Critical</span><b id="m-critical">—</b></div>
+        <div class="stat"><span>Major</span><b id="m-major">—</b></div>
+        <div class="stat"><span>Minor</span><b id="m-minor">—</b></div>
+        <div class="stat"><span>Info</span><b id="m-info">—</b></div>
       </div>
       <div class="metrics-toolbar">
         <label>Time scale
@@ -547,8 +559,26 @@
             <option value="year">Year (5y)</option>
           </select>
         </label>
+        <label>Group
+          <select id="find-group">
+            <option value="severity" selected>Severity</option>
+            <option value="type">Type</option>
+          </select>
+        </label>
+        <label>Y-axis
+          <select id="find-y">
+            <option value="rate" selected>Per review</option>
+            <option value="count">Count</option>
+          </select>
+        </label>
       </div>
       <div class="charts" id="metrics-charts">
+        <div class="chart wide">
+          <h2 id="find-title">Findings by severity</h2>
+          <p class="hint">Line = trend. Default Y is findings per finished review so busy days do not look worse. Click a legend to hide a series. Type and severity are separate charts — not 28 lines.</p>
+          <div class="chart-legend" id="find-legend"></div>
+          <div id="chart-findings"></div>
+        </div>
         <div class="chart">
           <h2>Reviews over time</h2>
           <div id="chart-time-reviews"></div>
@@ -567,6 +597,7 @@
         </div>
         <div class="chart wide">
           <h2>Approval vs feedback</h2>
+          <p class="hint">Reviews stamped in the window. Number in a band is that verdict. Hover for the day’s total.</p>
           <div id="chart-verdict"></div>
         </div>
         <div class="chart">
@@ -611,6 +642,15 @@
             <option value="high">high</option>
           </select>
         </label>
+        <h2>Stamp</h2>
+        <label>Request changes at
+          <select name="blocking_floor">
+            <option value="critical">Critical only</option>
+            <option value="major">Major and above</option>
+            <option value="minor">Minor and above</option>
+          </select>
+        </label>
+        <p class="hint">Style never requests changes. Info never blocks. Next GitHub review uses this overlay. No pod restart.</p>
         <h2>Limits</h2>
         <div class="row">
           <label>Timeout (s) <input name="timeout_s" type="number" min="1" step="1" required></label>
@@ -722,6 +762,22 @@
     let historyPage = 0;
     let poll = 0;
     let metricsPayload = {};
+    let findingHidden = new Set();
+    const FINDING_SEVERITY = [
+      { key: "critical", label: "Critical", color: "#7a1f14" },
+      { key: "major", label: "Major", color: "#b54a28" },
+      { key: "minor", label: "Minor", color: "#c4a35a" },
+      { key: "info", label: "Info", color: "#3d6b4f" }
+    ];
+    const FINDING_TYPE = [
+      { key: "correctness", label: "Correctness", color: "#b54a28" },
+      { key: "security", label: "Security", color: "#7a1f14" },
+      { key: "secret", label: "Secret", color: "#8a3d2a" },
+      { key: "contract", label: "Contract", color: "#3d4850" },
+      { key: "coverage", label: "Coverage", color: "#5c6870" },
+      { key: "maintainability", label: "Maintainability", color: "#6b5c3d" },
+      { key: "style", label: "Style", color: "#3d6b4f" }
+    ];
 
     function token() { return localStorage.getItem(KEY) || ""; }
     function dropSession() {
@@ -888,9 +944,14 @@
           const v = Number(row[part.key]) || 0;
           const bh = (v / max) * innerH;
           y -= bh;
-          return '<rect data-i="' + i + '" tabindex="0" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) +
+          let chunk = '<rect data-i="' + i + '" tabindex="0" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) +
             '" width="' + bw.toFixed(1) + '" height="' + Math.max(bh, v ? 1 : 0).toFixed(1) +
             '" fill="' + part.color + '"></rect>';
+          if (v && bh >= 16) {
+            chunk += '<text x="' + (x + bw / 2).toFixed(1) + '" y="' + (y + bh / 2 + 4).toFixed(1) +
+              '" text-anchor="middle" fill="#faf7f0" font-size="12" font-weight="700">' + v + '</text>';
+          }
+          return chunk;
         }).join("");
         const label = seriesLabel(range, row.start);
         const show = (i % skip === 0) || i === rows.length - 1;
@@ -908,6 +969,56 @@
       ).join(" ") + '</div>';
       return legendHtml + '<svg viewBox="0 0 ' + w + ' ' + h + '" role="img">' +
         yTitle + '<g class="chart-plot">' + axis + bars + '</g>' + xTitle + '</svg>';
+    }
+    function lineChart(rows, series, opts) {
+      opts = opts || {};
+      if (!rows || !rows.length || !series.length) return '<p class="empty">No data yet.</p>';
+      const range = opts.range || "day";
+      const rate = !!opts.rate;
+      const fmt = (n) => rate ? (Math.round(n * 100) / 100).toFixed(2) : String(n);
+      const val = (row, key) => {
+        const n = Number(row[key]) || 0;
+        if (!rate) return n;
+        return row.reviews ? n / row.reviews : 0;
+      };
+      const values = rows.flatMap((row) => series.map((s) => val(row, s.key)));
+      const raw = Math.max(0, ...values);
+      const max = rate
+        ? (raw <= 1 ? 1 : Math.ceil(raw * 2) / 2)
+        : chartMax(values);
+      const w = 640, h = 260, left = 64, right = 72, top = 20, bottom = 72;
+      const innerW = w - left - right;
+      const innerH = h - top - bottom;
+      const skip = opts.skip || (rows.length > 16 ? 4 : (rows.length > 12 ? 2 : 1));
+      const yOf = (v) => top + innerH - (max ? (v / max) * innerH : 0);
+      const xOf = (i) => left + (rows.length === 1 ? innerW / 2 : (i / (rows.length - 1)) * innerW);
+      const axis = chartAxis(max, left, right, top, innerH, w, false);
+      const yTitle = '<text class="chart-axis" x="14" y="' + (top + innerH / 2) +
+        '" text-anchor="middle" transform="rotate(-90 14 ' + (top + innerH / 2) + ')">' +
+        (rate ? "Per review" : "Findings") + '</text>';
+      const paths = series.map((s) => {
+        const d = rows.map((row, i) => (i ? "L" : "M") + xOf(i).toFixed(1) + "," + yOf(val(row, s.key)).toFixed(1)).join(" ");
+        const dots = rows.map((row, i) =>
+          '<circle data-i="' + i + '" cx="' + xOf(i).toFixed(1) + '" cy="' + yOf(val(row, s.key)).toFixed(1) +
+          '" r="3.5" fill="' + s.color + '"></circle>'
+        ).join("");
+        const last = rows[rows.length - 1];
+        const end = '<text class="chart-axis" x="' + (xOf(rows.length - 1) + 8) + '" y="' +
+          (yOf(val(last, s.key)) + 4) + '" fill="' + s.color + '">' + fmt(val(last, s.key)) + '</text>';
+        return '<path d="' + d + '" fill="none" stroke="' + s.color + '" stroke-width="2"></path>' + dots + end;
+      }).join("");
+      const ticks = rows.map((row, i) => {
+        const show = (i % skip === 0) || i === rows.length - 1;
+        if (!show) return "";
+        const label = seriesLabel(range, row.start);
+        const cx = xOf(i).toFixed(1);
+        return '<text class="chart-axis" x="' + cx + '" y="' + (top + innerH + 14) +
+          '" text-anchor="end" transform="rotate(-40 ' + cx + ' ' + (top + innerH + 14) + ')">' + esc(label) + '</text>';
+      }).join("");
+      const xTitle = '<text class="chart-axis" x="' + (left + innerW / 2) + '" y="' + (h - 6) +
+        '" text-anchor="middle">' + axisTitle(range) + '</text>';
+      return '<svg viewBox="0 0 ' + w + ' ' + h + '" role="img">' +
+        yTitle + '<g class="chart-plot">' + axis + paths + ticks + '</g>' + xTitle + '</svg>';
     }
     function paintHoverTable(columns, row) {
       const body = document.getElementById("metrics-hover-rows");
@@ -948,7 +1059,7 @@
         tip.classList.add("open");
         placeHoverTip(ev.clientX, ev.clientY);
       };
-      root.querySelectorAll("rect[data-i]").forEach((el) => {
+      root.querySelectorAll("rect[data-i], circle[data-i]").forEach((el) => {
         el.addEventListener("mouseenter", (ev) => show(el, ev));
         el.addEventListener("mousemove", (ev) => placeHoverTip(ev.clientX, ev.clientY));
         el.addEventListener("mouseleave", () => tip.classList.remove("open"));
@@ -1105,6 +1216,43 @@
       document.getElementById("history-next").disabled = historyPage >= pages - 1;
     }
 
+    function paintFindings(rows, range) {
+      const groupEl = document.getElementById("find-group");
+      const yEl = document.getElementById("find-y");
+      const group = groupEl ? groupEl.value : "severity";
+      const rate = !yEl || yEl.value === "rate";
+      const all = group === "type" ? FINDING_TYPE : FINDING_SEVERITY;
+      const series = all.filter((s) => !findingHidden.has(s.key));
+      const title = document.getElementById("find-title");
+      if (title) title.textContent = group === "type" ? "Findings by type" : "Findings by severity";
+      const legend = document.getElementById("find-legend");
+      if (legend) {
+        legend.innerHTML = all.map((s) =>
+          '<button type="button" class="legend-btn' + (findingHidden.has(s.key) ? " off" : "") +
+          '" data-key="' + s.key + '"><i style="background:' + s.color + '"></i>' + s.label + '</button>'
+        ).join("");
+        legend.querySelectorAll(".legend-btn").forEach((btn) => {
+          btn.onclick = () => {
+            if (findingHidden.has(btn.dataset.key)) findingHidden.delete(btn.dataset.key);
+            else findingHidden.add(btn.dataset.key);
+            paintFindings(rows, range);
+          };
+        });
+      }
+      document.getElementById("chart-findings").innerHTML = lineChart(rows, series, { range, rate });
+      const fmt = (n) => rate ? (Math.round(n * 100) / 100).toFixed(2) : String(n);
+      const val = (row, key) => {
+        const n = Number(row[key]) || 0;
+        if (!rate) return n;
+        return row.reviews ? n / row.reviews : 0;
+      };
+      bindChartHover("chart-findings", rows, [
+        { label: "Period", value: (row) => seriesLabel(range, row.start) },
+        { label: "Reviews", value: (row) => row.reviews || 0, num: true },
+        ...all.map((s) => ({ label: s.label, value: (row) => fmt(val(row, s.key)), num: true })),
+      ]);
+    }
+
     function paintTimeCharts() {
       const rangeEl = document.getElementById("metrics-range");
       const range = rangeEl ? rangeEl.value : "day";
@@ -1119,6 +1267,7 @@
         { key: "comment", color: "#3d6b4f", legend: "Approve (comment)" },
         { key: "request_changes", color: "#b54a28", legend: "Feedback (request changes)" },
       ], { range });
+      paintFindings(rows, range);
       ["chart-time-reviews", "chart-time-cost", "chart-time-tokens", "chart-time-latency", "chart-verdict"].forEach((id) => {
         bindChartHover(id, rows, cols);
       });
@@ -1141,6 +1290,10 @@
       document.getElementById("m-feedback").textContent = pct(e.request_changes_rate);
       document.getElementById("m-tpr").textContent = Math.round(e.avg_tokens_per_review || 0);
       document.getElementById("m-cpb").textContent = money(e.cost_per_blocking);
+      document.getElementById("m-critical").textContent = t.critical ?? "0";
+      document.getElementById("m-major").textContent = t.major ?? "0";
+      document.getElementById("m-minor").textContent = t.minor ?? "0";
+      document.getElementById("m-info").textContent = t.info ?? "0";
       paintTimeCharts();
       document.getElementById("chart-hourly").innerHTML = barChart(payload.hourly || [], "count", "#b54a28", {
         legend: "Admissions (24h ledger)",
@@ -1306,6 +1459,11 @@
 
     document.getElementById("kanban-limit").onchange = () => paintKanban(historyItems);
     document.getElementById("metrics-range").onchange = () => paintTimeCharts();
+    document.getElementById("find-group").onchange = () => {
+      findingHidden = new Set();
+      paintTimeCharts();
+    };
+    document.getElementById("find-y").onchange = () => paintTimeCharts();
     document.getElementById("history-prev").onclick = () => {
       historyPage -= 1;
       paintHistory();
