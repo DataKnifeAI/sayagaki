@@ -216,6 +216,9 @@ _RUBRIC = (
 )
 
 
+_BAR_WIDTH = 20
+
+
 def _findings_bar(findings: list[dict]) -> list[str]:
     counts = {sev: 0 for sev in SEVERITIES}
     for item in findings:
@@ -223,17 +226,13 @@ def _findings_bar(findings: list[dict]) -> list[str]:
         if sev in counts:
             counts[sev] += 1
     peak = max(counts.values()) or 1
-    lines = [
-        "### Findings by severity",
-        "",
-        "```mermaid",
-        "xychart-beta",
-        "    x-axis [critical, major, minor, info]",
-        f'    y-axis "findings" 0 --> {peak}',
-        "    bar [" + ", ".join(str(counts[sev]) for sev in SEVERITIES) + "]",
-        "```",
-        "",
-    ]
+    lines = ["### Findings by severity", "", "<pre>"]
+    for sev in SEVERITIES:
+        n = counts[sev]
+        filled = 0 if n == 0 else min(_BAR_WIDTH, max(1, round(n * _BAR_WIDTH / peak)))
+        bar = "█" * filled + "░" * (_BAR_WIDTH - filled)
+        lines.append(f"{sev:<8}  {bar}  {n}")
+    lines.extend(["</pre>", ""])
     return lines
 
 
