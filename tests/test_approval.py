@@ -253,7 +253,54 @@ def test_review_body_groups_by_severity_then_type() -> None:
     assert "`admin.html:1233` — dropSession on 403" in body
     assert "`major` `admin.html:1233`" not in body
     assert "- `correctness`" not in body
-    assert "```mermaid" in body
+    assert "```mermaid" not in body
+    assert "xychart-beta" not in body
+    assert "<pre>" in body
+    assert "major" in body and "  1" in body
     assert "<summary>What this review checks</summary>" in body
     assert "- Floor: major" in body
     assert "Blocking floor:" not in body
+
+
+def test_review_body_findings_bar_is_horizontal() -> None:
+    body = review_body(
+        {
+            "verdict": "comment",
+            "summary": "notes",
+            "findings": [
+                {
+                    "path": "a.py",
+                    "line": 1,
+                    "severity": "major",
+                    "category": "correctness",
+                    "title": "a",
+                },
+                {
+                    "path": "b.py",
+                    "line": 2,
+                    "severity": "minor",
+                    "category": "correctness",
+                    "title": "b",
+                },
+                {
+                    "path": "c.py",
+                    "line": 3,
+                    "severity": "minor",
+                    "category": "style",
+                    "title": "c",
+                },
+            ],
+        }
+    )
+    assert "```mermaid" not in body
+    assert "xychart-beta" not in body
+    pre = body[body.index("<pre>") : body.index("</pre>")]
+    rows = [line for line in pre.splitlines() if line.strip() and not line.strip().startswith("<")]
+    labels = [line.split()[0] for line in rows]
+    assert labels == ["critical", "major", "minor", "info"]
+    assert rows[0].rstrip().endswith(" 0")
+    assert rows[1].rstrip().endswith(" 1")
+    assert rows[2].rstrip().endswith(" 2")
+    assert rows[3].rstrip().endswith(" 0")
+    assert rows[2].count("█") > rows[1].count("█") > 0
+    assert "█" not in rows[0]
